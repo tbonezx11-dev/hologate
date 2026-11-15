@@ -3083,6 +3083,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "hologate_policy"
+version = "0.1.0"
+dependencies = [
+ "proptest",
+ "serde",
+]
+
+[[package]]
 name = "hostname"
 version = "0.4.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"

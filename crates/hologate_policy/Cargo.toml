@@ -1,0 +1,14 @@
+[package]
+name = "hologate_policy"
+version = "0.1.0"
+edition = "2021"
+description = "Pure, deterministic HoloGate policy: 3-tier classification and mandate evaluation. No hdi/hdk, no I/O, no clock, no randomness, no floats."
+
+[lib]
+crate-type = ["rlib"]
+
+[dependencies]
+serde = { workspace = true, features = ["derive"] }
+
+[dev-dependencies]
+proptest = "1"

@@ -5,7 +5,7 @@ opt-level = "z"
 opt-level = "z"
 
 [workspace]
-members = ["dnas/*/zomes/coordinator/*", "dnas/*/zomes/integrity/*"]
+members = ["crates/*", "dnas/*/zomes/coordinator/*", "dnas/*/zomes/integrity/*"]
 resolver = "2"
 
 [workspace.dependencies]
@@ -24,3 +24,6 @@ path = "dnas/hologate/zomes/coordinator/policy"
 
 [workspace.dependencies.policy_integrity]
 path = "dnas/hologate/zomes/integrity/policy"
+
+[workspace.dependencies.hologate_policy]
+path = "crates/hologate_policy"
