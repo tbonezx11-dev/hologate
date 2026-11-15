@@ -53,6 +53,11 @@ pub struct ActionDecision {
     /// Must equal the request's mandate. Stored so the chain of decisions for
     /// one mandate can be followed without fetching every request.
     pub mandate: ActionHash,
+    /// The `PolicyMatrixEntry` the request was judged under: the principal's
+    /// current matrix when the request arrived. If the principal has moved to
+    /// a newer matrix than the mandate was signed under, the versions differ
+    /// and the outcome is Denied.
+    pub matrix: ActionHash,
     pub tier: Tier,
     pub outcome: Outcome,
     /// Cumulative amount Allowed under this mandate before this request.
@@ -253,7 +258,8 @@ fn check_decision(entry: &ActionDecision, author: &AgentPubKey) -> Check<()> {
         return invalid("decision mandate does not match the request's mandate");
     }
     let (_, mandate) = fetch_mandate(&request.mandate)?;
-    let (_, matrix) = fetch_matrix(&mandate.matrix)?;
+    let (matrix_header, matrix) = fetch_matrix(&entry.matrix)?;
+    same_author(&matrix_header.author, author, "decision and its matrix")?;
 
     // Cumulative spend must follow from the previous decision under this mandate.
     let expected_spent = match &entry.prev_decision {

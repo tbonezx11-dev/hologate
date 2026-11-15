@@ -67,6 +67,14 @@ fn is_revoked(mandate: &ActionHash) -> ExternResult<bool> {
     }
 }
 
+/// The principal's current policy matrix: the most recent one on the chain.
+fn latest_matrix() -> ExternResult<Option<(ActionHash, PolicyMatrixEntry)>> {
+    match chain_records(UnitEntryTypes::PolicyMatrix)?.last() {
+        Some(record) => Ok(Some((record.action_address().clone(), entry_of(record)?))),
+        None => Ok(None),
+    }
+}
+
 /// Latest decision recorded under a mandate, with its hash.
 fn latest_decision(mandate: &ActionHash) -> ExternResult<Option<(ActionHash, ActionDecision)>> {
     for record in chain_records(UnitEntryTypes::ActionDecision)?.iter().rev() {
@@ -103,6 +111,18 @@ pub(crate) fn grant_for(decision: &ActionHash) -> ExternResult<Option<(ActionHas
 #[hdk_extern]
 pub fn set_policy_matrix(matrix: PolicyMatrixEntry) -> ExternResult<ActionHash> {
     assert_principal()?;
+    // Integrity only requires version >= 1 (Phase 1). The coordinator keeps
+    // versions strictly sequential so a new matrix always supersedes the old.
+    let expected = match latest_matrix()? {
+        Some((_, current)) => current.matrix.version.saturating_add(1),
+        None => 1,
+    };
+    if matrix.matrix.version != expected {
+        return Err(guest_err(format!(
+            "matrix version must be {expected}, got {}",
+            matrix.matrix.version
+        )));
+    }
     create_entry(EntryTypes::PolicyMatrix(matrix))
 }
 
@@ -207,7 +227,8 @@ pub fn request_action(request: ActionRequest) -> ExternResult<DecisionView> {
     }
 
     let mandate: TaskMandateEntry = entry_of(&local_record(&request.mandate, "mandate")?)?;
-    let matrix: PolicyMatrixEntry = entry_of(&local_record(&mandate.matrix, "matrix")?)?;
+    let (matrix_hash, matrix) =
+        latest_matrix()?.ok_or_else(|| guest_err("no policy matrix has been set"))?;
 
     let (prev_decision, spent_so_far) = match latest_decision(&request.mandate)? {
         None => (None, 0),
@@ -242,6 +263,7 @@ pub fn request_action(request: ActionRequest) -> ExternResult<DecisionView> {
     let decision_hash = create_entry(EntryTypes::ActionDecision(ActionDecision {
         request: request_hash.clone(),
         mandate: request.mandate.clone(),
+        matrix: matrix_hash,
         tier,
         outcome: outcome.clone(),
         spent_so_far,

@@ -1,0 +1,20 @@
+# TEST ONLY. Same integrity zome as the real DNA, but the coordinator is built
+# with the `bypass-test` feature (adds debug_* functions that try to cheat).
+# Used by the integration tests to prove the integrity zome blocks them.
+manifest_version: '0'
+name: hologate_bypass
+integrity:
+  network_seed: null
+  properties: null
+  zomes:
+  - name: policy_integrity
+    hash: null
+    path: ../../../target/bypass/wasm32-unknown-unknown/release/policy_integrity.wasm
+    dependencies: null
+coordinator:
+  zomes:
+  - name: policy
+    hash: null
+    path: ../../../target/bypass/wasm32-unknown-unknown/release/policy.wasm
+    dependencies:
+    - name: policy_integrity

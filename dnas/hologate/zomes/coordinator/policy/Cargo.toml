@@ -24,3 +24,6 @@ policy_integrity = { workspace = true }
 [dev-dependencies]
 holochain = { workspace = true, features = ["wasmer-sys-cranelift", "test_utils"] }
 tokio = { workspace = true }
+ed25519-dalek = "2"
+rand = "0.9"
+serde_json = "1"

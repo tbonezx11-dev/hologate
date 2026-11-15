@@ -5450,10 +5450,12 @@ dependencies = [
 name = "policy"
 version = "0.0.1"
 dependencies = [
+ "ed25519-dalek 2.2.0",
  "hdk",
  "holochain",
  "holochain_serialized_bytes",
  "policy_integrity",
+ "rand 0.9.5",
  "serde",
  "serde_json",
  "tokio",

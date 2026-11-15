@@ -50,6 +50,7 @@ fn entry_view(kind: &str, record: &Record) -> ExternResult<Value> {
             json!({
                 "request": hex(e.request.get_raw_39()),
                 "mandate": hex(e.mandate.get_raw_39()),
+                "matrix": hex(e.matrix.get_raw_39()),
                 "tier": to_json(&e.tier)?,
                 "outcome": to_json(&e.outcome)?,
                 "spent_so_far": e.spent_so_far,
@@ -120,7 +121,13 @@ pub fn export_evidence(request: ActionHash) -> ExternResult<String> {
     ];
 
     let mut executable = false;
-    if let Some((decision_hash, _)) = decision_for(&request)? {
+    if let Some((decision_hash, decision)) = decision_for(&request)? {
+        if decision.matrix != mandate_entry.matrix {
+            records.push(record_view(
+                "PolicyMatrix",
+                &local_record(&decision.matrix, "matrix")?,
+            )?);
+        }
         records.push(record_view(
             "ActionDecision",
             &local_record(&decision_hash, "decision")?,

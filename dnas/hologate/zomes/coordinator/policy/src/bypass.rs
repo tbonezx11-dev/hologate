@@ -19,9 +19,11 @@ pub fn debug_force_grant(decision: ActionHash) -> ExternResult<ActionHash> {
 #[hdk_extern]
 pub fn debug_force_allowed_decision(request: ActionHash) -> ExternResult<ActionHash> {
     let entry: ActionRequest = entry_of(&local_record(&request, "request")?)?;
+    let mandate: TaskMandateEntry = entry_of(&local_record(&entry.mandate, "mandate")?)?;
     create_entry(EntryTypes::ActionDecision(ActionDecision {
         request,
         mandate: entry.mandate,
+        matrix: mandate.matrix,
         tier: Tier::Yellow,
         outcome: Outcome::Allowed,
         spent_so_far: 0,

@@ -1,55 +1,99 @@
-# Hologate
+# HoloGate (Phase 1)
 
-## Environment Setup
+HoloGate is a policy layer between an AI agent and the real world. A person signs a **Task Mandate**. The agent can only get an action recorded as allowed if it fits that mandate and a 3-tier privacy and spend policy. Every step is written to a signed, hash-chained Holochain record that can be exported to support a dispute.
 
-> PREREQUISITE: set up the [holochain development environment](https://developer.holochain.org/docs/install/).
+Phase 1 is a local proof of concept. It uses fake data only. There is no MCP server, no Stripe, no network peers, no real money and no real personal data.
 
-Enter the nix shell by running this in the root folder of the repository: 
+## What Phase 1 proves
+
+An AI agent that holds a scoped delegation can only get an action recorded as "allowed" if it fits the human's signed Task Mandate and the 3-tier policy. Anything else is deterministically refused or parked for the human, and every step is on a signed, hash-chained record.
+
+Concretely, the tests show:
+
+- The policy is a pure, deterministic function. The same inputs always give the same tier and outcome, and a Red action is never `Allowed`.
+- An `ExecutionGrant` (the only record that means "this may be executed") can be written only for an `Allowed` decision, or for a parked decision that carries a valid human countersignature. It can never be written for a `Denied` decision.
+- This holds even against a coordinator zome built to cheat. The integrity zome re-runs the policy and rejects the write.
+- The agent's capability covers two functions. It cannot create mandates, countersign, change the policy or revoke anything.
+- Requests are signed by the agent's own key. Forged, altered or re-targeted requests are rejected.
+- The record is append-only, and an exported evidence bundle can be re-hashed and its signatures re-verified offline.
+
+The example used throughout: the agent tries to buy a **$380 flight** it was never asked to buy. The decision is Red, `NeedsCountersign`, with no grant. A forced grant is rejected. A countersignature from the wrong key is rejected. The grant appears only after the human's approver key countersigns.
+
+## What Phase 1 does not prove
+
+- **Independent witnesses.** Everything is on one node, authored by one key. Other nodes holding and validating the record is Phase 4. Until then the record is tamper-evident, not independently witnessed.
+- **Live payments.** Nothing here touches a payment system. Stripe Issuing in a sandbox is Phase 3.
+- **PII masking from an LLM.** The agent asks for a field class and gets a decision. Keeping the real value away from the model is Phase 2.
+- **Merchant-side price proof.** Whether the merchant really showed that price (TLSNotary) is later research.
+
+It also assumes the agent reaches the conductor only through its capability grant. An agent with a shell on the same Mac could go around that. See `docs/threat-model.md`.
+
+## How it works
+
+Three tiers:
+
+| Tier | Examples | Result |
+|---|---|---|
+| Green | Read-only browsing, full name, $0 reservation | `Allowed` |
+| Yellow | Phone, primary email, spend up to $150.00 | `Allowed` inside the mandate, otherwise `NeedsApproval` |
+| Red | Home address, government ID, raw card number, spend over $150.00, non-refundable spend | `NeedsCountersign`, always |
+
+Hard refusals (`Denied`): wrong agent key, mandate not yet valid or expired, policy version mismatch, wrong currency, spend overflow, or a non-Green field the mandate does not list.
+
+Records on the chain, in order: `PolicyMatrix` → `TaskMandate` → `ActionRequest` (signed by the agent) → `ActionDecision` → optional `Countersign` (signed by the approver key) → `ExecutionGrant`.
+
+## Layout
+
+```
+crates/hologate_policy/                    pure Rust policy: types, classify(), evaluate()
+  tests/matrix.rs                          21-case table and property tests
+dnas/hologate/zomes/integrity/policy/      entry types and validate() (the enforcement)
+dnas/hologate/zomes/coordinator/policy/    zome functions, evidence export
+  src/bypass.rs                            TEST ONLY: a coordinator that tries to cheat
+  tests/integration.rs                     the 10 integration scenarios (Sweettest)
+  tests/latency.rs                         latency benchmark
+dnas/hologate/workdir-bypass/              TEST ONLY: DNA bundle with the cheating coordinator
+docs/decisions.md                          every deviation from the spec, with reasons
+docs/threat-model.md                       what is and is not defended
+docs/latency.md                            benchmark results
+PHASE1_REPORT.md                           summary for Sean
+mcp-server/, webhook/                      empty; Phases 2 and 3
+```
+
+## Running it
+
+Needs Nix with flakes and the Holochain binary cache (see the Holochain "Get Started" page). Everything else comes from the dev shell.
 
 ```bash
 nix develop
+```
+
+Inside the shell:
+
+```bash
 npm install
 ```
 
-**Run all the other instructions in this README from inside this nix shell, otherwise they won't work**.
-
-## Running 2 agents
- 
 ```bash
-npm run start
+cargo test -p hologate_policy
 ```
-
-This will create a network of 2 nodes connected to each other and their respective UIs.
-
-## Running the backend tests
 
 ```bash
 npm run test
 ```
 
-## Bootstrapping a network
+```bash
+npm run bench
+```
 
-Create a custom network of nodes connected to each other and their respective UIs with:
+`npm run test` builds the zomes to WebAssembly, packs the normal and the test-only bypass DNA, then runs all Rust tests. The first run compiles the Holochain conductor and takes a while.
+
+To see the $380 case printed step by step:
 
 ```bash
-AGENTS=3 npm run network
+cargo test -p policy --test integration the_380_flight -- --nocapture
 ```
 
-Substitute the "3" for the number of nodes that you want to bootstrap in your network.
+## Secrets
 
-## Packaging
-
-To package the web happ:
-``` bash
-npm run package
-```
-
-You'll have the `hologate.webhapp` in `workdir`. This is what you should distribute so that the Holochain Launcher can install it.
-You will also have its subcomponent `hologate.happ` in the same folder`.
-
-## Documentation
-
-This repository is using these tools:
-- [NPM Workspaces](https://docs.npmjs.com/cli/v7/using-npm/workspaces/): npm v7's built-in monorepo capabilities.
-- [hc](https://github.com/holochain/holochain/tree/develop/crates/hc): Holochain CLI to easily manage Holochain development instances.
-- [@holochain/client](https://www.npmjs.com/package/@holochain/client): client library to connect to Holochain from the UI.
+Phase 1 needs none. Test keys are generated in memory when the tests run and are never written to disk. `.env` is git-ignored; `.env.example` lists the variables later phases will need.

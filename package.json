@@ -7,11 +7,14 @@
   "scripts": {
     "start": "AGENTS=${AGENTS:-2} npm run network",
     "network": "hc sandbox clean && npm run build:happ && UI_PORT=$(get-port) concurrently \"npm run start --workspace ui\" \"npm run launch:happ\"",
-    "test": "npm run build:happ && cargo test",
+    "test": "npm run build:happ && npm run build:bypass && cargo test",
     "launch:happ": "hc-spin -n $AGENTS --ui-port $UI_PORT workdir/hologate.happ",
     "package": "npm run build:happ && npm run package --workspace ui && hc web-app pack workdir --recursive",
     "build:happ": "npm run build:zomes && hc app pack workdir --recursive",
-    "build:zomes": "RUSTFLAGS='--cfg getrandom_backend=\"custom\"' cargo build --release --target wasm32-unknown-unknown"
+    "build:zomes": "RUSTFLAGS='--cfg getrandom_backend=\"custom\"' cargo build --release --target wasm32-unknown-unknown",
+    "build:bypass": "RUSTFLAGS='--cfg getrandom_backend=\"custom\"' cargo build --release --target wasm32-unknown-unknown --target-dir target/bypass -p policy -p policy_integrity --features policy/bypass-test && hc dna pack dnas/hologate/workdir-bypass",
+    "test:unit": "cargo test -p hologate_policy",
+    "bench": "npm run build:happ && cargo test --release -p policy --test latency -- --ignored --nocapture"
   },
   "devDependencies": {
     "@holochain/hc-spin": "^0.700.1",
