@@ -110,6 +110,14 @@ To see the $380 case printed step by step:
 cargo test -p policy --test integration the_380_flight -- --nocapture
 ```
 
+## Contributing
+
+Work goes on a branch and reaches `main` through a pull request. After cloning, install the hook that blocks direct pushes to `main`:
+
+```bash
+sh scripts/install-hooks.sh
+```
+
 ## Secrets
 
 Phase 1 needs none. Phase 2's tests and demo generate their own and keep them in a temp directory; real use stores them in the macOS Keychain (see `mcp-server/README.md`). Test keys are generated in memory when the tests run and are never written to disk. `.env` is git-ignored; `.env.example` lists the variables later phases will need.
