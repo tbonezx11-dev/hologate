@@ -87,7 +87,13 @@ npm run mock-site --prefix mcp-server
 npm run setup --prefix mcp-server
 ```
 
-4. Point your MCP client at the server. For Claude Desktop, add this to `~/Library/Application Support/Claude/claude_desktop_config.json`, with the two paths filled in (`which node` inside `nix develop` gives the first):
+4. Point your MCP client at the server. For Claude Desktop, quit the app first, then run:
+
+```bash
+python3 mcp-server/scripts/claude-desktop-config.py add
+```
+
+   Claude Desktop writes its config back when it quits, so an edit made while it is running is lost. The script refuses to edit while the app is running; with `--wait` it waits in the background for the app to quit and then makes the change. It saves a backup first. `remove` takes the entry out again. The entry it writes looks like this:
 
 ```json
 {
