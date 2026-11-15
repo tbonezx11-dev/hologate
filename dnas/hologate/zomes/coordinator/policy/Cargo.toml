@@ -7,9 +7,16 @@ edition = "2021"
 crate-type = ["cdylib", "rlib"]
 name = "policy"
 
+[features]
+default = []
+# TEST ONLY: adds debug_* functions that act like a malicious coordinator.
+# Never enable in a build that is installed for real use.
+bypass-test = []
+
 [dependencies]
 hdk = { workspace = true }
 serde = { workspace = true }
+serde_json = "1"
 holochain_serialized_bytes = { workspace = true }
 
 policy_integrity = { workspace = true }
