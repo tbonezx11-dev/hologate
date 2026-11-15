@@ -1,0 +1,17 @@
+#!/bin/sh
+# Refuse direct pushes to main. Work goes on a branch and reaches main
+# through a pull request. GitHub cannot enforce this on a private repo
+# without a paid plan, so this hook does it locally.
+#
+# Install once per clone:   sh scripts/install-hooks.sh
+# Deliberate override:      HOLOGATE_ALLOW_MAIN_PUSH=1 git push origin main
+
+while read -r local_ref local_sha remote_ref remote_sha; do
+  if [ "$remote_ref" = "refs/heads/main" ] && [ "$HOLOGATE_ALLOW_MAIN_PUSH" != "1" ]; then
+    echo "Blocked: direct push to main." >&2
+    echo "Push a branch and open a pull request instead." >&2
+    echo "To override on purpose: HOLOGATE_ALLOW_MAIN_PUSH=1 git push ..." >&2
+    exit 1
+  fi
+done
+exit 0
