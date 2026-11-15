@@ -12,7 +12,7 @@ Concretely, the tests show:
 
 - The policy is a pure, deterministic function. The same inputs always give the same tier and outcome, and a Red action is never `Allowed`.
 - An `ExecutionGrant` (the only record that means "this may be executed") can be written only for an `Allowed` decision, or for a parked decision that carries a valid human countersignature. It can never be written for a `Denied` decision.
-- This holds even against a coordinator zome built to cheat. The integrity zome re-runs the policy and rejects the write.
+- This holds even against a coordinator zome built to cheat. The integrity zome re-runs the policy and rejects the write. It also rejects a coordinator that lies about how much has been spent, which policy is current, or whether the mandate was revoked.
 - The agent's capability covers two functions. It cannot create mandates, countersign, change the policy or revoke anything.
 - Requests are signed by the agent's own key. Forged, altered or re-targeted requests are rejected.
 - The record is append-only, and an exported evidence bundle can be re-hashed and its signatures re-verified offline.
@@ -42,6 +42,8 @@ Hard refusals (`Denied`): wrong agent key, mandate not yet valid or expired, pol
 
 Records on the chain, in order: `PolicyMatrix` → `TaskMandate` → `ActionRequest` (signed by the agent) → `ActionDecision` → optional `Countersign` (signed by the approver key) → `ExecutionGrant`.
 
+The integrity zome does not take the coordinator's word for a mandate's state. For each decision it walks the chain back to the previous decision and checks that nothing was skipped: the running spend total (including spends the human countersigned), the policy matrix in force, and whether the mandate was revoked.
+
 ## Layout
 
 ```
@@ -50,8 +52,9 @@ crates/hologate_policy/                    pure Rust policy: types, classify(), 
 dnas/hologate/zomes/integrity/policy/      entry types and validate() (the enforcement)
 dnas/hologate/zomes/coordinator/policy/    zome functions, evidence export
   src/bypass.rs                            TEST ONLY: a coordinator that tries to cheat
-  tests/integration.rs                     the 10 integration scenarios (Sweettest)
-  tests/latency.rs                         latency benchmark
+  tests/integration.rs                     the 10 scenarios plus 4 hardening tests (Sweettest)
+  tests/app_interface.rs                   agent calls signed over the app WebSocket
+  tests/latency.rs                         latency benchmark and growth diagnostic
 dnas/hologate/workdir-bypass/              TEST ONLY: DNA bundle with the cheating coordinator
 docs/decisions.md                          every deviation from the spec, with reasons
 docs/threat-model.md                       what is and is not defended

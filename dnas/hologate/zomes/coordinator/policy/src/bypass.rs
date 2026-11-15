@@ -80,3 +80,36 @@ pub fn debug_delete_record(hash: ActionHash) -> ExternResult<ActionHash> {
 pub fn debug_link(input: (ActionHash, ActionHash)) -> ExternResult<ActionHash> {
     create_link(input.0, input.1, LinkTypes::DecisionToGrant, ())
 }
+
+// ---- diagnostics for the latency investigation (not attacks) ----
+
+/// Does nothing. Measures what the conductor spends on any zome call.
+#[hdk_extern]
+pub fn debug_noop(_: ()) -> ExternResult<()> {
+    Ok(())
+}
+
+/// One `get` by action hash.
+#[hdk_extern]
+pub fn debug_get_action(hash: ActionHash) -> ExternResult<bool> {
+    Ok(get(hash, GetOptions::local())?.is_some())
+}
+
+/// One `get` by entry hash.
+#[hdk_extern]
+pub fn debug_get_entry(hash: EntryHash) -> ExternResult<bool> {
+    Ok(get(hash, GetOptions::local())?.is_some())
+}
+
+/// One `agent_info`.
+#[hdk_extern]
+pub fn debug_agent_info(_: ()) -> ExternResult<u32> {
+    Ok(agent_info()?.chain_head.1)
+}
+
+/// One bounded walk back from the chain head.
+#[hdk_extern]
+pub fn debug_activity(n: u32) -> ExternResult<u32> {
+    let info = agent_info()?;
+    Ok(must_get_agent_activity(info.agent_initial_pubkey, ChainFilter::take(info.chain_head.0, n))?.len() as u32)
+}

@@ -89,3 +89,47 @@ From the build:
 ## Secrets check
 
 `git log -p | grep -iE "sk_|whsec_|secret"` returns only: the word "secret" in prose and comments, the Holochain `CapSecret` type and `cap_secret` variable names, and the empty placeholder names `STRIPE_SECRET_KEY=` and `STRIPE_WEBHOOK_SECRET=` in `.env.example`. No key material. No `.env` file was ever committed.
+
+---
+
+## Addendum: hardening pass (Nov 14 2026)
+
+Done after the report above, on your go-ahead, before starting Phase 2. Where this section and the report disagree, this section is current.
+
+### What changed
+
+- **The integrity zome now proves "latest".** For each decision it walks the chain back to the previous decision under the same mandate and rejects the write if anything was skipped: a later decision, a newer policy matrix, a revocation, or a countersigned spend. Open issue 2 is closed except for replay (below).
+- **Countersigned spends count toward the mandate total**, as you decided. Open issue 3 is closed.
+- **One execution grant per decision** is enforced by validation.
+- **`request_action` no longer scans the chain.** Open issue 1 is partly closed; see latency.
+- **Signed calls over the app WebSocket are tested.** Open issue 4 is closed for the conductor side; the Node client comes with Phase 2.
+- **`countersign`, `get_decision` and `export_evidence` now take the decision hash**, not the request hash.
+
+### Tests
+
+| Suite | Count | Result |
+|---|---|---|
+| Unit (`cargo test -p hologate_policy`) | 13 | Pass |
+| Integration, original scenarios | 10 | Pass |
+| Integration, hardening (`h01` to `h04`) | 4 | Pass |
+| App WebSocket (`h05`) | 1 | Pass |
+
+### Latency after hardening
+
+200 sequential calls, three runs:
+
+| | p50 | p95 | p99 | max |
+|---|---|---|---|---|
+| Before | 35.7 to 37.2 ms | 50.1 to 51.6 ms | 52.0 to 52.9 ms | 52.8 to 53.6 ms |
+| After | 26.9 to 27.4 ms | 29.3 to 30.2 ms | 30.5 to 33.1 ms | 30.9 to 36.9 ms |
+
+- In this benchmark every call is now under 50 ms (the slowest of 600 was 36.9 ms).
+- **Latency still grows with chain length, but the cause is no longer HoloGate.** A zome call that does nothing takes 0.6 ms on a short chain and 14.6 ms after 3,000 more records. The Holochain 0.7.1 conductor adds about 0.005 ms per chain record to every call. In a 1,000-call run, p99 was back up to 52.6 ms. I could not fix this from inside the app. Details and the likely cause are in `docs/latency.md`.
+
+### Still open
+
+1. **Conductor per-call cost grows with chain length.** Needs a decision before Phase 3: rotate to a fresh cell per period, report it upstream, or re-measure on a newer Holochain.
+2. **Replay is still a coordinator check.** A cheating coordinator could record a captured request a second time. It would be judged under current limits, so it could repeat a purchase but not exceed the mandate.
+3. **Replay now means "the identical signed request".** A freshly signed request that reuses an old nonce is accepted. This differs from the spec's wording.
+4. **Agent and conductor share a macOS user in the Phase 2 demo**, as you chose. Recorded as a known limit.
+5. The approver key is still test-only, and the scaffold's GitHub workflow has still never run.

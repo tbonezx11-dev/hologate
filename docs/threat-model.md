@@ -1,4 +1,4 @@
-# HoloGate Phase 1 threat model
+# HoloGate threat model (Phase 1 plus hardening pass)
 
 One page. It says what Phase 1 defends against, what it assumes, and what it leaves open.
 
@@ -24,7 +24,8 @@ Its capability grant is assigned to its key and lists two functions. The conduct
 
 **3. A compromised or buggy coordinator zome** writes a grant for a refused request, or writes a false "Allowed" decision.
 The integrity zome re-runs the policy for every `ActionDecision` and checks every `ExecutionGrant` against its decision and countersign. An invalid record fails validation and never lands on the chain. Proven by the bypass tests, which use a coordinator built to cheat (`debug_force_grant`, `debug_force_allowed_decision`).
-Limit: the coordinator is still trusted for three things the integrity zome does not check: that `prev_decision` is the latest decision for the mandate (cumulative spend), that the decision was judged under the principal's latest matrix, and that the mandate is not revoked and the nonce is fresh. A malicious coordinator could under-count spend, use an older matrix, or accept a replay. It still could not exceed per-transaction limits, turn Red into Allowed, or act after the mandate expires. See `decisions.md` (D7 to D9).
+Since the hardening pass the integrity zome also walks the chain to prove the decision used the latest previous decision, the latest matrix, the right cumulative spend (including countersigned spends), and a mandate that was not revoked; and that each decision has at most one grant. Proven by tests `h01` to `h04`, which lie about each of these in turn.
+Limit: one thing still rests on the coordinator. It checks that the same signed request has not been recorded before; the integrity zome cannot. A cheating coordinator could record a captured request a second time. It would be judged under the current limits, so it could repeat a purchase but not exceed the mandate. See `decisions.md` (L1).
 
 **4. Someone forges or alters a request** (different amount, different mandate, different agent).
 The agent signs canonical bytes covering the mandate hash, its key, the action and the nonce. Validation verifies the signature. Proven by `s05_forged_agent_signature_is_rejected`.
@@ -37,7 +38,7 @@ Updates of every HoloGate entry are invalid. Deletes are invalid except deleting
 
 ## Assumptions (not defended in Phase 1)
 
-**A1. The AI agent has shell access on the same Mac.** An agent with a shell and the principal's user account could talk to the conductor's admin interface, read the conductor's key store files, or skip HoloGate and act directly. Phase 1 assumes the agent reaches the conductor only through its capability grant. Making that true is operating-system work (a separate user or sandbox for the agent, key store out of its reach) and is not built here.
+**A1. The AI agent has shell access on the same Mac.** An agent with a shell and the principal's user account could talk to the conductor's admin interface, read the conductor's key store files, or skip HoloGate and act directly. Phase 1 assumes the agent reaches the conductor only through its capability grant. Making that true is operating-system work (a separate user or sandbox for the agent, key store out of its reach) and is not built here. For the Phase 2 demo Sean has chosen to run the agent under the same macOS user, so this assumption carries forward as a known limit.
 
 **A2. Single node, no independent witness.** All records live on one machine, authored by one key. Someone who controls that machine and the principal's key could discard the whole chain and write a different one. Nobody else holds a copy to contradict it until other peers store and validate the ops (Phase 4). Until then the record is tamper-evident to anyone holding an earlier export, not tamper-proof.
 
@@ -47,7 +48,7 @@ Updates of every HoloGate entry are invalid. Deletes are invalid except deleting
 
 **A5. Enforcement stops at the record.** HoloGate decides and records. Nothing in Phase 1 stops a payment or hides a value. The egress step that refuses to act without an `ExecutionGrant` is Phase 2 (data) and Phase 3 (card authorizations).
 
-**A6. Test harness boundary.** The integration tests call the conductor in-process. The capability check (caller key, secret, function list) is the real one, but the signature that the conductor's network interface requires on each zome call is not exercised. That interface is first used in Phase 2.
+**A6. Test harness boundary.** Most integration tests call the conductor in-process, where the capability check is real but the zome call itself is not signed. One test (`tests/app_interface.rs`) goes over the app WebSocket with calls signed by the agent's key, and shows the conductor rejecting a wrong signature. The Node client that Phase 2 will use is not yet exercised.
 
 ## Out of scope for Phase 1
 

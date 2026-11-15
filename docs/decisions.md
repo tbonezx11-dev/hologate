@@ -35,7 +35,7 @@ Every place where the build differs from `phase1-build-spec.md` (version 1), wit
 - a request claiming the mandate's key but signed by another key fails validation and is never recorded (scenario 5).
 The signed bytes also cover `agent_key`.
 
-**D9. `ActionDecision` carries `mandate` and `matrix`.** `mandate` must equal the request's mandate; it lets the coordinator follow a mandate's decisions without fetching every request. `matrix` is the policy the request was judged under: the principal's latest matrix when the request arrived. This is what makes "policy version mismatch" (case 19) reachable: once the principal sets matrix v2, a mandate signed under v1 is Denied. A mandate whose `policy_version` does not match the matrix it names cannot be created at all.
+**D9. `ActionDecision` carries `mandate` and `matrix`.** `mandate` must equal the request's mandate; it lets a mandate's decisions be followed without fetching every request. `matrix` is the policy the request was judged under: the principal's latest matrix when the request arrived (enforced by validation since the hardening pass, H1). This is what makes "policy version mismatch" (case 19) reachable: once the principal sets matrix v2, a mandate signed under v1 is Denied. A mandate whose `policy_version` does not match the matrix it names cannot be created at all.
 
 **D10. Author checks.** Validation requires a request, its mandate, the matrix, the decision, the countersign and the grant to share one author. In Phase 1 there is one author anyway; this stops another agent on a shared network from writing decisions against someone else's mandate.
 
@@ -43,17 +43,47 @@ The signed bytes also cover `agent_key`.
 
 **D12. Countersign also unlocks `NeedsApproval`.** As the spec's `ExecutionGrant` row says. The same approver key is used for both; there is no separate "one tap" key in Phase 1.
 
-## Known limits (as the spec asked to record)
+## Hardening pass (after Phase 1, before Phase 2)
 
-**L1. Revocation and nonce replay are coordinator checks.** The integrity zome cannot prove "not deleted" or "never used before". Mandate expiry (at most 30 days) is the hard bound.
+Sean approved three recommendations on Nov 14 2026: countersigned spends count toward the mandate total; the agent runs under the same macOS user for the Phase 2 demo (recorded as a known limit); the approval prompt starts as a CLI.
 
-**L2. Cumulative spend trusts the coordinator to link the latest decision.** Integrity checks the arithmetic from `prev_decision` and that it belongs to the same mandate, not that it is the latest. Phase 2 hardening: `must_get_agent_activity`.
+**H1. The integrity zome now proves "latest".** When validating an `ActionDecision` it walks the author's chain (`must_get_agent_activity`) from the decision back to the previous decision under the same mandate, or to the mandate's creation if there is none. Inside that slice:
+- another decision for the same mandate makes `prev_decision` stale: invalid;
+- a deletion of the mandate means it was revoked: invalid;
+- a newer `PolicyMatrix` must be the one the decision was judged under;
+- every countersigned `ExecutionGrant` under the mandate adds its spend to `spent_so_far`.
+The request must also come after the previous decision, so each request is decided once.
+A cheating coordinator can no longer under-count spend, use an old matrix, decide after revocation, or re-decide a request. Tests `h01` to `h03`.
 
-**L3. The judging matrix is chosen by the coordinator.** Integrity checks it is a valid matrix by the same author, not that it is the latest. Same hardening as L2.
+**H2. A mandate must be signed under the latest matrix.** Validation walks from the mandate back to the matrix it names and rejects it if a newer matrix lies between.
 
-**L4. Only `Allowed` spends count toward `spent_so_far`.** A Red or parked request that the human later countersigns is not added to the mandate's running total. The human approved it individually, but the mandate total does not see it. To decide in Phase 2.
+**H3. Countersigned spends count toward the total.** `spent_so_far` is now "Allowed spends plus countersigned spends". An approved $380 flight under a $200 mandate leaves the mandate used up. A request that is only parked costs nothing until it is approved. Test `h03`.
 
-**L5. Chain scans.** `request_action` scans the principal's chain for the nonce, the latest decision and the latest matrix, so its cost grows with chain length. See `latency.md`. An index would remove this.
+**H4. One execution grant per decision, enforced by validation.** A grant is invalid if an earlier grant for the same decision exists. An `Allowed` decision's grant must carry no countersign. Test `h04`.
+
+**H5. No full-chain scans on the request path.** `request_action` finds the mandate's state by walking back a few actions from the chain head (widening only if needed), and everything else by hash. See `latency.md`.
+
+**H6. Function inputs changed.** `countersign`, `get_decision` and `export_evidence` take the **decision** hash (returned by `request_action`), not the request hash. Looking up a decision from a request needed a chain scan. The approver still signs the request's hash.
+
+**H7. One link type.** `DecisionToGrant` links a countersigned decision to its grant, so `get_decision` can find it without a scan. It is an index only. Validation requires it to point from a decision to a grant for that same decision, and it cannot be deleted. An `Allowed` decision's grant is found by its entry hash instead, since its content is fully determined.
+
+**H8. Replay detection changed meaning.** The coordinator now refuses a request whose exact signed content is already on the chain (looked up by entry hash). The spec said "same nonce twice: second refused". The identical request sent twice is still refused. A new, freshly signed request that reuses an old nonce is now accepted; it carries the agent's own new signature, so it is not a replay.
+
+**H9. Signed calls over the app WebSocket are tested.** `tests/app_interface.rs` sends zome calls over the conductor's app interface, signed with the agent's own ed25519 key. A call signed by the wrong key fails authentication; a different key holding the stolen secret is unauthorized; the agent calling a principal function is unauthorized. This uses Rust and the conductor's own types, not `@holochain/client`; the Node client arrives with the MCP server in Phase 2.
+
+**H10. Revoked mandates stay readable.** Lookups use `get_details`, so evidence can still be exported for a request under a mandate that was later revoked.
+
+## Known limits
+
+**L1. Replay protection is still a coordinator check.** The integrity zome cannot prove "this signed request was never recorded before". A cheating coordinator could record the same signed request again as a new request; it would be decided under the current state and limits, so it cannot exceed the mandate, but it could repeat a purchase the agent asked for once. Mandate expiry (at most 30 days) and the mandate total are the hard bounds. Revocation, by contrast, is now enforced by validation (H1).
+
+**L2. Countersigning after revocation is allowed.** A request parked before the mandate was revoked can still be countersigned and granted afterwards. The human is approving that one action explicitly.
+
+**L3. Validation cost of a late countersign.** Checking "one grant per decision" walks the chain from the grant back to its decision and reads every execution grant in between. For a decision approved long after it was parked that is one read per request made in the meantime.
+
+**L4. Per-call cost in the conductor grows with chain length.** Not HoloGate code. See `latency.md`.
+
+**L5. Agent and conductor share a macOS user in the Phase 2 demo.** Sean's decision for now. See threat model A1.
 
 **L6. Integration cases that differ from the unit table.**
 - Case 17 (`at == expires_at` exactly) cannot be hit with a live clock. The integration test uses an already expired mandate; the exact boundary is in the unit table.
@@ -61,12 +91,14 @@ The signed bytes also cover `agent_key`.
 - Case 20 uses a matrix and mandate with `u64::MAX` limits so the overflow is reached on a real chain.
 - Case 21 is a rejected `set_policy_matrix` call.
 
-**L7. Sweettest calls are in-process.** See threat model A6.
+**L7. Most integration tests call the conductor in-process.** Only `tests/app_interface.rs` goes over the WebSocket.
 
 **L8. Evidence format.** `export_evidence` returns a JSON string. Hashes, keys and signatures are hex. Each record includes the exact MessagePack bytes of the signed action and of the entry, so a reviewer can recompute both hashes and verify the author's signature.
 
-**L9. Benchmark build profile.** The latency benchmark runs the conductor under the workspace's test profile (`opt-level = "z"` with debug info), not `--release`, to avoid a second full build of Holochain. The numbers in `latency.md` are for that build.
+**L9. Benchmark build profile.** The latency benchmark runs the conductor under the workspace's test profile (`opt-level = "z"` with debug info), not `--release`, to avoid a second full build of Holochain.
 
 **L10. Conductor errors can contain the cap secret.** When the conductor refuses a call it echoes the secret that was presented. The tests assert on that error but do not print it. Anything that logs conductor errors in later phases must redact it.
 
-**L11. Scaffold leftovers.** `ui/` (a logo and a stylesheet), `workdir/web-happ.yaml` and `.github/workflows/test.yaml` came from the scaffolder and are unused in Phase 1. The workflow has not been run; there is no GitHub remote.
+**L11. Scaffold leftovers.** `ui/` (a logo and a stylesheet), `workdir/web-happ.yaml` and `.github/workflows/test.yaml` came from the scaffolder and are unused. The workflow has not been run; there is no GitHub remote.
+
+**L12. The bypass build also holds diagnostic probes.** `debug_noop`, `debug_get_action`, `debug_get_entry`, `debug_agent_info` and `debug_activity` exist only to measure the conductor for `latency.md`.

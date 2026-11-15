@@ -5454,6 +5454,7 @@ dependencies = [
  "hdk",
  "holochain",
  "holochain_serialized_bytes",
+ "holochain_websocket",
  "policy_integrity",
  "rand 0.9.5",
  "serde",
