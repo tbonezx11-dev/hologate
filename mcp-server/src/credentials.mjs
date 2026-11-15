@@ -1,56 +1,75 @@
-// Where the MCP server's secrets come from.
+// Where HoloGate's local secrets live.
 //
-// Real use: one item in the macOS login Keychain (service "hologate-agent"),
-// written by `npm run setup`. Nothing secret is stored in a file.
+// Real use: items in the macOS login Keychain, written by `npm run setup`.
+//   service "hologate-agent"      the MCP server's blob: agent key seed, its
+//                                 capability secret, an app interface token
+//   service "hologate-principal"  the human's blob: principal client key and
+//                                 capability secret, approver key seed, token
+// Nothing secret is stored in a file.
 //
-// Tests and the scripted demo: a JSON file in a temp directory, named by
-// HOLOGATE_CREDENTIALS_FILE, created with mode 0600 and deleted afterwards.
-//
-// The blob holds: the agent's ed25519 seed, its capability secret, an app
-// interface token, and the non-secret settings that go with them.
+// Tests and the scripted demo: JSON files with mode 0600 in a temp directory
+// (HOLOGATE_CREDENTIALS_DIR, or HOLOGATE_CREDENTIALS_FILE for one blob),
+// deleted afterwards.
 
 import { execFileSync, spawnSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-export const KEYCHAIN_SERVICE_AGENT = "hologate-agent";
-export const KEYCHAIN_SERVICE_PRINCIPAL = "hologate-principal";
 const SECURITY = "/usr/bin/security";
+const SERVICE = { agent: "hologate-agent", principal: "hologate-principal" };
 
-/** @returns {object} parsed credentials blob */
-export function loadCredentials({ service = KEYCHAIN_SERVICE_AGENT, account = "default", file } = {}) {
-  if (file) return JSON.parse(readFileSync(file, "utf8"));
+function target(name, env) {
+  if (!SERVICE[name]) throw new Error(`unknown credentials blob "${name}"`);
+  if (name === "agent" && env.HOLOGATE_CREDENTIALS_FILE) return { file: env.HOLOGATE_CREDENTIALS_FILE };
+  if (env.HOLOGATE_CREDENTIALS_DIR) return { file: join(env.HOLOGATE_CREDENTIALS_DIR, `${name}.json`) };
+  return { service: SERVICE[name], account: env.HOLOGATE_PROFILE ?? "default" };
+}
+
+/** Where a blob is kept, for messages. Never includes the secret. */
+export function describeStore(name, env = process.env) {
+  const t = target(name, env);
+  return t.file ? `file ${t.file}` : `macOS Keychain item "${t.service}" (account "${t.account}")`;
+}
+
+export function credentialsExist(name, env = process.env) {
+  const t = target(name, env);
+  if (t.file) return existsSync(t.file);
+  const r = spawnSync(SECURITY, ["find-generic-password", "-s", t.service, "-a", t.account], { stdio: "ignore" });
+  return r.status === 0;
+}
+
+/** @returns {object} the parsed blob */
+export function loadCredentials(name, env = process.env) {
+  const t = target(name, env);
+  if (t.file) return JSON.parse(readFileSync(t.file, "utf8"));
   let out;
   try {
-    out = execFileSync(SECURITY, ["find-generic-password", "-s", service, "-a", account, "-w"], {
+    out = execFileSync(SECURITY, ["find-generic-password", "-s", t.service, "-a", t.account, "-w"], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
     });
   } catch {
-    throw new Error(
-      `No "${service}" item for account "${account}" in the macOS Keychain. Run \`npm run setup\` in mcp-server first.`,
-    );
+    throw new Error(`No ${describeStore(name, env)}. Run \`npm run setup\` in mcp-server first.`);
   }
   return JSON.parse(Buffer.from(out.trim(), "hex").toString("utf8"));
 }
 
-/** Write a credentials blob to a temp file (tests and demo only). */
+export function saveCredentials(name, blob, env = process.env) {
+  const t = target(name, env);
+  if (t.file) {
+    mkdirSync(join(t.file, ".."), { recursive: true });
+    writeFileSync(t.file, JSON.stringify(blob), { mode: 0o600 });
+    return;
+  }
+  // The value goes to `security` on stdin, not on the command line, so it
+  // never shows up in the process list.
+  const hex = Buffer.from(JSON.stringify(blob), "utf8").toString("hex");
+  const command = `add-generic-password -U -s ${t.service} -a ${t.account} -l "HoloGate ${name}" -w ${hex}\n`;
+  const result = spawnSync(SECURITY, ["-i"], { input: command, encoding: "utf8" });
+  if (result.status !== 0) throw new Error(`could not write the ${describeStore(name, env)}`);
+}
+
+/** Write one blob to an explicit temp file (scripted demo only). */
 export function saveCredentialsFile(file, blob) {
   writeFileSync(file, JSON.stringify(blob), { mode: 0o600 });
-}
-
-/**
- * Store a credentials blob in the login Keychain. The value is sent to
- * `security` on stdin, not on the command line, so it never shows in `ps`.
- */
-export function saveCredentialsKeychain(blob, { service = KEYCHAIN_SERVICE_AGENT, account = "default" } = {}) {
-  const hex = Buffer.from(JSON.stringify(blob), "utf8").toString("hex");
-  const command = `add-generic-password -U -s ${service} -a ${account} -l "HoloGate (${service})" -w ${hex}\n`;
-  const result = spawnSync(SECURITY, ["-i"], { input: command, encoding: "utf8" });
-  if (result.status !== 0) {
-    throw new Error(`could not write to the Keychain (security exited ${result.status})`);
-  }
-}
-
-export function deleteCredentialsKeychain({ service = KEYCHAIN_SERVICE_AGENT, account = "default" } = {}) {
-  spawnSync(SECURITY, ["delete-generic-password", "-s", service, "-a", account], { stdio: "ignore" });
 }

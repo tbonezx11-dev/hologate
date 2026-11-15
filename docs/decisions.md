@@ -73,6 +73,34 @@ A cheating coordinator can no longer under-count spend, use an old matrix, decid
 
 **H10. Revoked mandates stay readable.** Lookups use `get_details`, so evidence can still be exported for a request under a mandate that was later revoked.
 
+## Phase 2: MCP server and blind vault
+
+**P1. Packages as installed.** `@modelcontextprotocol/server` 2.4.0 and `@modelcontextprotocol/client` 2.4.0 (the v2 SDK, served with `serveStdio`), `@holochain/client` 0.21.1, `zod` 4.6.7, Node 24.18.0. Plain ES modules, no build step.
+
+**P2. Five tools, not three.** The spec lists `request_field`, `request_spend` and `get_status`. The egress step needs a tool of its own, so there is also `submit_form`, and `browse` for read-only pages. `get_status` takes the `request_id` the other tools return, which is the decision's hash.
+
+**P3. `reason` is not on the chain.** `request_field` and `request_spend` take a reason, as the spec says. It goes to the server's local audit log only. The signed `ActionRequest` has no reason field, and the approval prompt shows what was recorded, not what the model says about it.
+
+**P4. Authority is capability grants, not a provenance check.** Phase 1's coordinator refused principal functions unless the caller was the cell's own agent key. A real client cannot sign as that key: it signs with its own key and holds a capability. So that check is removed. The AI agent's grant lists `request_action` and `get_decision` only; the human's tools get a grant for everything through the conductor's admin interface. Whoever can reach the admin interface is the principal.
+
+**P5. New zome function `pending_decisions(lookback)`.** The approval prompt needs to find what is waiting. It walks back a bounded number of actions from the chain head.
+
+**P6. The MCP server has no admin access.** It connects with an app-interface token issued during setup, and its capability secret. The token lets it open the interface and grants no functions by itself. Tokens do not survive a conductor restart, so the conductor's start script issues fresh ones and stores them.
+
+**P7. One signer per identity.** `@holochain/client` keeps signing credentials in a process-wide map, one per cell. HoloGate has three identities and must not mix them, so `src/holochain.mjs` signs each call with the identity it is handed and the connection refuses unsigned calls.
+
+**P8. Credentials.** Real use: two items in the macOS login Keychain, read and written with `/usr/bin/security` (the value is passed on stdin, not on the command line). Tests and the demo: `0600` files in a temp directory, deleted afterwards. **The Keychain code path has not been run**, because writing to your Keychain is a change outside the project that is yours to make.
+
+**P9. Payment is a mock token.** `{{spend:...}}` is replaced at egress with a token that states exactly what was granted: decision, amount, currency, merchant. The mock site refuses it if the amount or merchant does not match the flight. This stands in for the card authorization that Phase 3 will check for real. A payment placeholder works once; "used" is remembered in the server's memory only.
+
+**P10. Masking is exact-match.** Everything returned toward the model, including the mandate text, has vault values replaced with `[hidden:field]`. It matches each value as stored (and its JSON-escaped form). A site that returned a value reformatted, split, or partly redacted would not be caught.
+
+**P11. Conductor.** `hc sandbox` with the in-memory network (no peers) and an in-process keystore. The sandbox keystore's passphrase is a fixed throwaway string in the launcher script. That is acceptable for a local demo with fake data and is not how a real deployment should hold the principal's key.
+
+**P12. The proof uses a scripted model.** `scripts/scenario.mjs` drives the real MCP server over stdio with a real MCP client, but the "model" is a fixed script. No LLM was run against it. The MCP Inspector and Claude Desktop steps from the spec are written up in `mcp-server/README.md` and have not been done.
+
+**P13. Traffic log.** `mcp-traffic.jsonl` is captured inside the server at the transport, so it contains every JSON-RPC message in both directions, including the initialize exchange. The first demo run caught a real leak this way: the mandate text named the passenger and was sent to the model in the server's instructions. It is now masked, and the demo keeps the name in the mandate to prove it.
+
 ## Known limits
 
 **L1. Replay protection is still a coordinator check.** The integrity zome cannot prove "this signed request was never recorded before". A cheating coordinator could record the same signed request again as a new request; it would be decided under the current state and limits, so it cannot exceed the mandate, but it could repeat a purchase the agent asked for once. Mandate expiry (at most 30 days) and the mandate total are the hard bounds. Revocation, by contrast, is now enforced by validation (H1).
@@ -83,7 +111,9 @@ A cheating coordinator can no longer under-count spend, use an old matrix, decid
 
 **L4. Per-call cost in the conductor grows with chain length.** Not HoloGate code. See `latency.md`.
 
-**L5. Agent and conductor share a macOS user in the Phase 2 demo.** Sean's decision for now. See threat model A1.
+**L5. Agent and conductor share a macOS user in the Phase 2 demo.** Sean's decision for now. See threat model A1. In practice this means a model with shell access could read both Keychain items, reach the admin port, or run the approval prompt in a pseudo-terminal (the test suite does exactly that).
+
+**L5b. A data grant is not bound to a destination or a use count.** Once a field request is granted, its placeholder can be used in any form to any allowed site, as often as the model likes, until the server restarts. The allowed sites are fixed at setup. Payment placeholders are single-use, but only in the server's memory.
 
 **L6. Integration cases that differ from the unit table.**
 - Case 17 (`at == expires_at` exactly) cannot be hit with a live clock. The integration test uses an already expired mandate; the exact boundary is in the unit table.

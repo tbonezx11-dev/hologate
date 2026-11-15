@@ -1,8 +1,11 @@
-# HoloGate (Phase 1)
+# HoloGate (Phases 1 and 2)
 
 HoloGate is a policy layer between an AI agent and the real world. A person signs a **Task Mandate**. The agent can only get an action recorded as allowed if it fits that mandate and a 3-tier privacy and spend policy. Every step is written to a signed, hash-chained Holochain record that can be exported to support a dispute.
 
-Phase 1 is a local proof of concept. It uses fake data only. There is no MCP server, no Stripe, no network peers, no real money and no real personal data.
+This is a local proof of concept. It uses fake data only. There is no Stripe, no network peers, no real money and no real personal data.
+
+- **Phase 1** (below): the policy, the Holochain record, and the proof that the gate cannot be bypassed.
+- **Phase 2**: an MCP server and blind vault, so a model works with placeholders and never sees the real values. See [mcp-server/README.md](mcp-server/README.md) and [PHASE2_REPORT.md](PHASE2_REPORT.md).
 
 ## What Phase 1 proves
 
@@ -23,7 +26,7 @@ The example used throughout: the agent tries to buy a **$380 flight** it was nev
 
 - **Independent witnesses.** Everything is on one node, authored by one key. Other nodes holding and validating the record is Phase 4. Until then the record is tamper-evident, not independently witnessed.
 - **Live payments.** Nothing here touches a payment system. Stripe Issuing in a sandbox is Phase 3.
-- **PII masking from an LLM.** The agent asks for a field class and gets a decision. Keeping the real value away from the model is Phase 2.
+- **PII masking from an LLM** is not part of Phase 1. Phase 2 adds it, and proves it with a scripted model, not a real LLM.
 - **Merchant-side price proof.** Whether the merchant really showed that price (TLSNotary) is later research.
 
 It also assumes the agent reaches the conductor only through its capability grant. An agent with a shell on the same Mac could go around that. See `docs/threat-model.md`.
@@ -60,7 +63,9 @@ docs/decisions.md                          every deviation from the spec, with r
 docs/threat-model.md                       what is and is not defended
 docs/latency.md                            benchmark results
 PHASE1_REPORT.md                           summary for Sean
-mcp-server/, webhook/                      empty; Phases 2 and 3
+PHASE2_REPORT.md                           Phase 2 summary for Sean
+mcp-server/                                Phase 2: MCP server, blind vault, mock site, approval CLI
+webhook/                                   empty; Phase 3
 ```
 
 ## Running it
@@ -89,6 +94,14 @@ npm run test
 npm run bench
 ```
 
+```bash
+npm run test:mcp
+```
+
+```bash
+npm run demo
+```
+
 `npm run test` builds the zomes to WebAssembly, packs the normal and the test-only bypass DNA, then runs all Rust tests. The first run compiles the Holochain conductor and takes a while.
 
 To see the $380 case printed step by step:
@@ -99,4 +112,4 @@ cargo test -p policy --test integration the_380_flight -- --nocapture
 
 ## Secrets
 
-Phase 1 needs none. Test keys are generated in memory when the tests run and are never written to disk. `.env` is git-ignored; `.env.example` lists the variables later phases will need.
+Phase 1 needs none. Phase 2's tests and demo generate their own and keep them in a temp directory; real use stores them in the macOS Keychain (see `mcp-server/README.md`). Test keys are generated in memory when the tests run and are never written to disk. `.env` is git-ignored; `.env.example` lists the variables later phases will need.

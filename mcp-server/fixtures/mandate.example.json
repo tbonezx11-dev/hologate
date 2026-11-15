@@ -1,0 +1,12 @@
+{
+  "_comment": "Example mandate for the local mock travel site. Fake data only. Amounts are in cents.",
+  "purpose": "Book one economy flight TEST-A to TEST-B on the mock travel site",
+  "allowed_merchants": ["test-air"],
+  "allowed_mccs": ["4511"],
+  "allowed_fields": ["phone"],
+  "max_per_purchase_cents": 15000,
+  "max_total_cents": 20000,
+  "currency": "usd",
+  "refundable_only": true,
+  "valid_for_hours": 24
+}

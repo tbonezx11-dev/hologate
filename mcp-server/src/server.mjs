@@ -7,6 +7,7 @@
 //
 // Environment:
 //   HOLOGATE_CREDENTIALS_FILE  temp-file credentials (tests/demo). Unset = macOS Keychain.
+//   HOLOGATE_CREDENTIALS_DIR   directory of temp-file credentials (tests). Unset = macOS Keychain.
 //   HOLOGATE_PROFILE           Keychain account name (default "default").
 //   HOLOGATE_VAULT_FILE        vault values (default fixtures/vault.fake.json, fake data).
 //   HOLOGATE_TRAFFIC_LOG       if set, append every MCP message in and out to this file.
@@ -148,10 +149,7 @@ function buildServer(session, mandateSummary) {
 }
 
 async function main() {
-  const creds = loadCredentials({
-    file: process.env.HOLOGATE_CREDENTIALS_FILE,
-    account: process.env.HOLOGATE_PROFILE ?? "default",
-  });
+  const creds = loadCredentials("agent");
   const app = await connectAppWithToken(creds.app_port, fromHex(creds.app_token_hex));
   const caller = new Caller(app, cellOf(app), {
     key: new SigningKey(fromHex(creds.agent_seed_hex)),

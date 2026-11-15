@@ -1,4 +1,4 @@
-# HoloGate threat model (Phase 1 plus hardening pass)
+# HoloGate threat model (Phases 1 and 2)
 
 One page. It says what Phase 1 defends against, what it assumes, and what it leaves open.
 
@@ -49,6 +49,20 @@ Updates of every HoloGate entry are invalid. Deletes are invalid except deleting
 **A5. Enforcement stops at the record.** HoloGate decides and records. Nothing in Phase 1 stops a payment or hides a value. The egress step that refuses to act without an `ExecutionGrant` is Phase 2 (data) and Phase 3 (card authorizations).
 
 **A6. Test harness boundary.** Most integration tests call the conductor in-process, where the capability check is real but the zome call itself is not signed. One test (`tests/app_interface.rs`) goes over the app WebSocket with calls signed by the agent's key, and shows the conductor rejecting a wrong signature. The Node client that Phase 2 will use is not yet exercised.
+
+## Phase 2 additions
+
+**What Phase 2 adds to the defence.** The model is given placeholders, not values. Values are substituted only when a form is sent, only to a site on the allow list, and only if the chain holds an `ExecutionGrant` at that moment. Responses are masked before they return. Proven by `mcp-server/test/e2e.test.mjs`, which searches all MCP traffic for every vault value.
+
+**A7. The model is a script.** The proof drives the server with fixed tool calls. A real model might try things the script does not, such as asking the site to return a value in a different format.
+
+**A8. Masking is exact-match.** A site that echoed a value transformed (upper case, spaces removed, last four digits) would get it past the mask and into the model's context.
+
+**A9. The site is trusted with what it is sent.** Once a granted value leaves, HoloGate has no say over it. The allow list is the control.
+
+**A10. Same macOS user.** With a shell, the model could read the Keychain items (the agent's key, and the approver key too), open the admin port and grant itself anything, or answer the approval prompt through a pseudo-terminal. Phase 2 does not defend against this. A separate user or sandbox for the agent, and an approver key on another device, are what would.
+
+**A11. Local keystore passphrase.** The demo conductor's keystore, which holds the key that authors the chain, is unlocked with a fixed passphrase in a script.
 
 ## Out of scope for Phase 1
 
