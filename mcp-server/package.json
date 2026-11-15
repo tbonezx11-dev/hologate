@@ -14,7 +14,8 @@
     "setup": "node scripts/setup.mjs",
     "approve": "node src/approve-cli.mjs",
     "mock-site": "node mock-site/server.mjs",
-    "start": "node src/server.mjs"
+    "start": "node src/server.mjs",
+    "services": "sh scripts/services.sh"
   },
   "dependencies": {
     "@holochain/client": "^0.21.1",
