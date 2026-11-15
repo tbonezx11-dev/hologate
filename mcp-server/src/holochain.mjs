@@ -38,18 +38,53 @@ export async function connectApp(admin, appPort, appId) {
     url: new URL(`ws://localhost:${appPort}`),
     token,
     wsClientOptions: { origin: ORIGIN },
-    // Calls arrive here already signed by `Caller` with an explicit identity.
-    // Refuse anything else rather than fall back to process-wide credentials.
-    callZomeTransform: {
-      input: async (request) => {
-        if (!(request.bytes && request.signature)) {
-          throw new Error("zome calls must be signed by a HoloGate Caller");
-        }
-        return { bytes: request.bytes, signature: request.signature };
-      },
-      output: (response) => decode(response),
-    },
+    callZomeTransform: SIGNED_ONLY_TRANSFORM,
   });
+}
+
+const SIGNED_ONLY_TRANSFORM = {
+  // Calls arrive here already signed by `Caller` with an explicit identity.
+  // Refuse anything else rather than fall back to process-wide credentials.
+  input: async (request) => {
+    if (!(request.bytes && request.signature)) {
+      throw new Error("zome calls must be signed by a HoloGate Caller");
+    }
+    return { bytes: request.bytes, signature: request.signature };
+  },
+  output: (response) => decode(response),
+};
+
+/**
+ * Issue an app-interface token that can be used more than once and does not
+ * expire, for a long-lived process (the MCP server) that has no access to
+ * the admin interface. It lets the holder open the app interface; it grants
+ * no zome functions by itself.
+ */
+export async function issueReusableAppToken(admin, appId) {
+  const { token } = await admin.issueAppAuthenticationToken({
+    installed_app_id: appId,
+    expiry_seconds: 0,
+    single_use: false,
+  });
+  return Uint8Array.from(token);
+}
+
+/** Connect to the app interface with a token issued earlier. No admin access needed. */
+export async function connectAppWithToken(appPort, token) {
+  return AppWebsocket.connect({
+    url: new URL(`ws://localhost:${appPort}`),
+    token: Array.from(token),
+    wsClientOptions: { origin: ORIGIN },
+    callZomeTransform: SIGNED_ONLY_TRANSFORM,
+  });
+}
+
+/** The provisioned cell of the app this connection belongs to. */
+export function cellOf(app) {
+  const cells = Object.values(app.cachedAppInfo.cell_info).flat();
+  const provisioned = cells.find((c) => c.type === "provisioned");
+  if (!provisioned) throw new Error("app has no provisioned cell");
+  return provisioned.value.cell_id;
 }
 
 /**

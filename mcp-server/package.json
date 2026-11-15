@@ -8,7 +8,7 @@
     "node": ">=22"
   },
   "scripts": {
-    "test": "node --test --test-concurrency=1 test/",
+    "test": "node --test --test-concurrency=1 --test-timeout=180000 test/*.test.mjs",
     "demo": "node scripts/demo.mjs",
     "conductor": "node scripts/conductor.mjs",
     "setup": "node scripts/setup.mjs",

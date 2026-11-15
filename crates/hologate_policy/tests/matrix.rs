@@ -314,6 +314,31 @@ fn canonical_bytes_bind_every_field() {
     );
 }
 
+/// Golden vectors shared with the JavaScript implementation
+/// (mcp-server/test/vault.test.mjs). If these change, both sides must.
+#[test]
+fn golden_vectors() {
+    fn hex(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+    let prefix = format!(
+        "{}{}{}{}{}",
+        "13000000686f6c6f676174652f726571756573742f7631",
+        "27000000",
+        "01".repeat(39),
+        "20000000",
+        "07".repeat(32)
+    );
+    let nonce = format!("10000000{}", "02".repeat(16));
+    let bytes = |kind: &ActionKind| hex(&canonical_request_bytes(&[1; 39], &AGENT, kind, &[2; 16]));
+    assert_eq!(
+        bytes(&spend(8_900)),
+        format!("{prefix}02c42200000000000003000000757364080000007465 73742d616972040000003435313101{nonce}").replace(' ', "")
+    );
+    assert_eq!(bytes(&read(FieldClass::GovId)), format!("{prefix}0107{nonce}"));
+    assert_eq!(bytes(&ActionKind::ReadOnlyBrowse), format!("{prefix}00{nonce}"));
+}
+
 // ---------- property tests ----------
 
 fn arb_tier() -> impl Strategy<Value = Tier> {

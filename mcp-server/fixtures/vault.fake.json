@@ -1,0 +1,14 @@
+{
+  "_comment": "FAKE DATA ONLY. Test values for the Phase 2 demo. Never put real personal data in this file.",
+  "fields": {
+    "full_name": "Test Principal",
+    "alias_email": "alias.traveller@example.test",
+    "loyalty_id": "TESTLOYAL-12345",
+    "primary_email": "test.principal@example.test",
+    "phone": "+1-555-0100",
+    "date_of_birth": "1970-01-01",
+    "home_address": "1 Test Street, Testville, TS 00000",
+    "gov_id": "000-00-0000",
+    "raw_card_number": "TEST-CARD-0000-0000"
+  }
+}
