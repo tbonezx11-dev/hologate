@@ -64,3 +64,9 @@ The signed bytes also cover `agent_key`.
 **L7. Sweettest calls are in-process.** See threat model A6.
 
 **L8. Evidence format.** `export_evidence` returns a JSON string. Hashes, keys and signatures are hex. Each record includes the exact MessagePack bytes of the signed action and of the entry, so a reviewer can recompute both hashes and verify the author's signature.
+
+**L9. Benchmark build profile.** The latency benchmark runs the conductor under the workspace's test profile (`opt-level = "z"` with debug info), not `--release`, to avoid a second full build of Holochain. The numbers in `latency.md` are for that build.
+
+**L10. Conductor errors can contain the cap secret.** When the conductor refuses a call it echoes the secret that was presented. The tests assert on that error but do not print it. Anything that logs conductor errors in later phases must redact it.
+
+**L11. Scaffold leftovers.** `ui/` (a logo and a stylesheet), `workdir/web-happ.yaml` and `.github/workflows/test.yaml` came from the scaffolder and are unused in Phase 1. The workflow has not been run; there is no GitHub remote.

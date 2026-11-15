@@ -358,9 +358,12 @@ async fn s03c_default_build_has_no_bypass_functions() {
     let mandate = gate.standard_mandate().await;
     let view = gate.request(&mandate, spend(38_000)).await;
     for f in ["debug_force_grant", "debug_update_decision", "debug_delete_record"] {
-        let _err = gate.principal_call_err(f, view.decision.clone()).await;
+        let err = gate.principal_call_err(f, view.decision.clone()).await;
+        println!("default build -> {f}: {err}");
+        assert!(!err.contains("InvalidCommit"), "{f} must not exist, got: {err}");
     }
-    let _err = gate.principal_call_err("debug_force_allowed_decision", view.request.clone()).await;
+    let err = gate.principal_call_err("debug_force_allowed_decision", view.request.clone()).await;
+    assert!(!err.contains("InvalidCommit"), "got: {err}");
     assert!(gate.get_decision(&view.request).await.unwrap().grant.is_none());
 }
 
@@ -412,7 +415,13 @@ async fn s06_grant_scope() {
             .conductor
             .call_from_fallible(&gate.agent_pubkey, Some(gate.cap_secret), &gate.zome, f, payload)
             .await;
-        format!("{:?}", result.expect_err(&format!("agent must not be able to call {f}")))
+        let err = format!("{:?}", result.expect_err(&format!("agent must not be able to call {f}")));
+        // Refused by the conductor's capability check, before any zome code runs.
+        assert_contains(&err, "Unauthorized");
+        assert_contains(&err, f);
+        // (The error text includes the cap secret, so it is not printed.)
+        println!("agent -> {f}: refused by the conductor (Unauthorized)");
+        err
     }
 
     // Widen its own mandate.
@@ -420,17 +429,15 @@ async fn s06_grant_scope() {
         mandate: TaskMandate { max_per_tx: 1_000_000, max_total: 1_000_000, ..gate.mandate() },
         matrix: gate.matrix.clone(),
     };
-    let err = agent_call(&gate, "create_mandate", greedy).await;
-    println!("agent -> create_mandate: {err}");
+    let _ = agent_call(&gate, "create_mandate", greedy).await;
     // Countersign its own Red request (even with a signature from its own key).
     let sig = Signature(ed25519_dalek::Signer::sign(&gate.agent, pending.request.get_raw_39()).to_bytes());
-    let err = agent_call(
+    let _ = agent_call(
         &gate,
         "countersign",
         policy::CountersignInput { request: pending.request.clone(), approver_sig: sig },
     )
     .await;
-    println!("agent -> countersign: {err}");
     // Replace the policy, mint itself a new grant, revoke, export.
     let _ = agent_call(
         &gate,
@@ -451,13 +458,13 @@ async fn s06_grant_scope() {
         .conductor
         .call_from_fallible(&stranger, Some(gate.cap_secret), &gate.zome, "request_action", request.clone())
         .await;
-    assert!(result.is_err(), "a stranger holding the secret must be refused");
+    assert_contains(&format!("{:?}", result.expect_err("a stranger holding the secret must be refused")), "Unauthorized");
     // ...and the agent's key is useless without the secret.
     let result: Result<DecisionView, _> = gate
         .conductor
         .call_from_fallible(&gate.agent_pubkey, None, &gate.zome, "request_action", request.clone())
         .await;
-    assert!(result.is_err(), "the agent without its secret must be refused");
+    assert_contains(&format!("{:?}", result.expect_err("the agent without its secret must be refused")), "Unauthorized");
 
     // With both, the same request goes through.
     let view = gate.submit(request).await.unwrap();
