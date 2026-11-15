@@ -255,6 +255,10 @@ async fn s03_s04_s09_the_380_flight() {
     println!("execution grant after failed attempts: {:?}", after.grant);
     assert!(after.grant.is_none());
 
+    // The principal's approval queue shows exactly this decision.
+    let pending: Vec<DecisionView> = gate.conductor.call(&gate.zome, "pending_decisions", 50u32).await;
+    assert_eq!(pending.iter().map(|d| &d.decision).collect::<Vec<_>>(), vec![&view.decision]);
+
     // The human countersigns with the approver key.
     let granted = gate.countersign_with(&gate.approver, &view).await.unwrap();
     println!("countersign with approver key -> execution grant: {:?}", granted.grant);
@@ -262,6 +266,9 @@ async fn s03_s04_s09_the_380_flight() {
     let after = gate.get_decision(&view.decision).await.unwrap();
     assert_eq!(after.grant, granted.grant);
     assert_eq!(after.outcome, Outcome::NeedsCountersign, "the decision itself is unchanged");
+
+    let pending: Vec<DecisionView> = gate.conductor.call(&gate.zome, "pending_decisions", 50u32).await;
+    assert!(pending.is_empty(), "nothing is waiting once it is granted");
 
     // One grant per decision.
     let err = gate.countersign_with(&gate.approver, &view).await.unwrap_err();
@@ -453,6 +460,7 @@ async fn s06_grant_scope() {
     let _ = agent_call(&gate, "grant_agent", gate.agent_pubkey.clone()).await;
     let _ = agent_call(&gate, "revoke_mandate", mandate.clone()).await;
     let _ = agent_call(&gate, "export_evidence", pending.decision.clone()).await;
+    let _ = agent_call(&gate, "pending_decisions", 50u32).await;
 
     assert!(gate.get_decision(&pending.decision).await.unwrap().grant.is_none());
 

@@ -29,3 +29,7 @@
 .env
 .env.*
 !.env.example
+
+# local run state (sandbox conductor, logs)
+/.run/
+/output/

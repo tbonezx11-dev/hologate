@@ -105,7 +105,6 @@ fn record_view(kind: &str, record: &Record) -> ExternResult<Value> {
 /// and the countersign and execution grant if they exist.
 #[hdk_extern]
 pub fn export_evidence(decision: ActionHash) -> ExternResult<String> {
-    assert_principal()?;
     let decision_record = local_record(&decision, "decision")?;
     let decision_entry: ActionDecision = entry_of(&decision_record)?;
     let request_record = local_record(&decision_entry.request, "request")?;

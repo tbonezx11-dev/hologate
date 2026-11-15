@@ -31,14 +31,12 @@ pub(crate) fn guest_err(msg: impl Into<String>) -> WasmError {
     wasm_error!(WasmErrorInner::Guest(msg.into()))
 }
 
-/// Defence in depth: these functions are also simply absent from the AI
-/// agent's cap grant, so the conductor refuses them before this runs.
-pub(crate) fn assert_principal() -> ExternResult<()> {
-    if call_info()?.provenance != agent_info()?.agent_initial_pubkey {
-        return Err(guest_err("only the principal may call this function"));
-    }
-    Ok(())
-}
+// Who may call what is decided by Holochain capability grants, not by code
+// in this zome. The AI agent's grant (see `grant_agent`) lists exactly
+// `request_action` and `get_decision`; the conductor refuses anything else
+// before zome code runs. The principal's own client is given its grant
+// through the conductor's admin interface, which only the machine's owner
+// can reach.
 
 pub(crate) fn entry_of<T>(record: &Record) -> ExternResult<T>
 where
@@ -212,7 +210,6 @@ pub(crate) fn decision_at(hash: &ActionHash) -> ExternResult<ActionDecision> {
 
 #[hdk_extern]
 pub fn set_policy_matrix(matrix: PolicyMatrixEntry) -> ExternResult<ActionHash> {
-    assert_principal()?;
     // Integrity only requires version >= 1 (Phase 1). The coordinator keeps
     // versions strictly sequential so a new matrix always supersedes the old.
     let expected = match latest_matrix()? {
@@ -230,14 +227,12 @@ pub fn set_policy_matrix(matrix: PolicyMatrixEntry) -> ExternResult<ActionHash> 
 
 #[hdk_extern]
 pub fn create_mandate(mandate: TaskMandateEntry) -> ExternResult<ActionHash> {
-    assert_principal()?;
     create_entry(EntryTypes::TaskMandate(mandate))
 }
 
 /// Give one AI agent key an assigned capability for exactly two functions.
 #[hdk_extern]
 pub fn grant_agent(agent: AgentPubKey) -> ExternResult<CapSecret> {
-    assert_principal()?;
     let secret = generate_cap_secret()?;
     let zome = zome_info()?.name;
     let functions: HashSet<GrantedFunction> = ["request_action", "get_decision"]
@@ -267,7 +262,6 @@ pub struct CountersignInput {
 /// Record the human's countersignature and, if it is valid, the execution grant.
 #[hdk_extern]
 pub fn countersign(input: CountersignInput) -> ExternResult<DecisionView> {
-    assert_principal()?;
     let decision = decision_at(&input.decision)?;
     if !decision.outcome.is_pending_human() {
         return Err(guest_err(format!(
@@ -302,9 +296,46 @@ pub fn countersign(input: CountersignInput) -> ExternResult<DecisionView> {
     })
 }
 
+/// Decisions still waiting for the human, newest first, found by walking
+/// back up to `lookback` actions from the chain head.
+#[hdk_extern]
+pub fn pending_decisions(lookback: u32) -> ExternResult<Vec<DecisionView>> {
+    let info = agent_info()?;
+    let (head, head_seq, _) = info.chain_head;
+    let n = lookback.clamp(1, head_seq.saturating_add(1));
+    let activity = must_get_agent_activity(info.agent_initial_pubkey, ChainFilter::take(head, n))?;
+    let mut pending = Vec::new();
+    for item in &activity {
+        let ActionData::Create(CreateData {
+            entry_type: EntryType::App(def),
+            entry_hash,
+        }) = &item.action.action().data
+        else {
+            continue;
+        };
+        if unit_type_of(def)? != Some(UnitEntryTypes::ActionDecision) {
+            continue;
+        }
+        let Some(EntryTypes::ActionDecision(decision)) = typed_entry(def, entry_hash)? else {
+            continue;
+        };
+        let hash = item.action.as_hash().clone();
+        if decision.outcome.is_pending_human() && grant_for(&hash, &decision)?.is_none() {
+            pending.push(DecisionView {
+                request: decision.request,
+                decision: hash,
+                grant: None,
+                tier: decision.tier,
+                outcome: decision.outcome,
+                spent_so_far: decision.spent_so_far,
+            });
+        }
+    }
+    Ok(pending)
+}
+
 #[hdk_extern]
 pub fn revoke_mandate(mandate: ActionHash) -> ExternResult<ActionHash> {
-    assert_principal()?;
     delete_entry(mandate)
 }
 
