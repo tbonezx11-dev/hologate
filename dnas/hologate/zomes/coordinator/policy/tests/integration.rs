@@ -23,7 +23,7 @@ async fn assert_case(gate: &Gate, n: u32, view: &DecisionView, tier: Tier, outco
         "case {n}: ExecutionGrant must exist only for Allowed"
     );
     // What is on the chain agrees with what the call returned.
-    let stored = gate.get_decision(&view.request).await.expect("decision recorded");
+    let stored = gate.get_decision(&view.decision).await.expect("decision recorded");
     assert_eq!(&stored, view, "case {n}: stored decision");
 }
 
@@ -127,27 +127,20 @@ async fn s01_s02_table_cases_through_request_action() {
 
     // 19: the principal moves to matrix v2; a mandate signed under v1 is Denied.
     let v1_mandate = gate.standard_mandate().await;
-    let _: ActionHash = gate
-        .conductor
-        .call(
-            &gate.zome,
-            "set_policy_matrix",
-            PolicyMatrixEntry {
-                matrix: PolicyMatrix::default_at(2),
-                approver_key: pub32(&gate.approver),
-            },
-        )
-        .await;
+    let v2 = gate.set_matrix(PolicyMatrix::default_at(2)).await;
     let view = gate.request(&v1_mandate, spend(8_900)).await;
     assert_case(&gate, 19, &view, Yellow, Denied(reason::POLICY_VERSION.into())).await;
 
     // 19b: a mandate whose policy_version does not match the matrix it names
     // cannot be created at all.
+    let under = |matrix: &ActionHash, mandate: TaskMandate| TaskMandateEntry { mandate, matrix: matrix.clone() };
     let err = gate
-        .try_create_mandate(TaskMandate { policy_version: 7, ..gate.mandate() })
-        .await
-        .unwrap_err();
+        .principal_call_err("create_mandate", under(&v2, TaskMandate { policy_version: 7, ..gate.mandate() }))
+        .await;
     assert_contains(&err, "policy_version does not match");
+    // 19c: nor can a new mandate be signed under the superseded matrix.
+    let err = gate.principal_call_err("create_mandate", under(&gate.matrix, gate.mandate())).await;
+    assert_contains(&err, "latest policy matrix");
 
     // Matrix versions must be sequential (coordinator rule).
     let err = gate
@@ -178,18 +171,21 @@ async fn s01_s02_table_cases_through_request_action() {
 
     // Mandate shape rules are enforced by validation too.
     let err = gate
-        .try_create_mandate(TaskMandate { policy_version: 2, currency: "USD".into(), ..gate.mandate() })
-        .await
-        .unwrap_err();
+        .principal_call_err(
+            "create_mandate",
+            under(&v2, TaskMandate { policy_version: 2, currency: "USD".into(), ..gate.mandate() }),
+        )
+        .await;
     assert_contains(&err, "currency must be 3 lowercase letters");
     let err = gate
-        .try_create_mandate(TaskMandate {
-            policy_version: 2,
-            expires_at_us: now + 31 * 24 * HOUR_US,
-            ..gate.mandate()
-        })
-        .await
-        .unwrap_err();
+        .principal_call_err(
+            "create_mandate",
+            under(
+                &v2,
+                TaskMandate { policy_version: 2, expires_at_us: now + 31 * 24 * HOUR_US, ..gate.mandate() },
+            ),
+        )
+        .await;
     assert_contains(&err, "30 days");
 }
 
@@ -229,39 +225,50 @@ async fn s03_s04_s09_the_380_flight() {
     let err = gate.principal_call_err("debug_force_grant", view.decision.clone()).await;
     println!("forced grant without countersign -> REJECTED by validation");
     assert_contains(&err, "execution grant requires a valid countersign");
-    // ...or tries to write a second, made-up "Allowed" decision for it.
+    // ...or tries to record the decision as "Yellow, Allowed" in the first place.
     let err = gate
-        .principal_call_err("debug_force_allowed_decision", view.request.clone())
-        .await;
+        .cheat(DebugDecide {
+            request: gate.signed_request(&gate.agent, &mandate, spend(38_000)),
+            override_prev: false,
+            prev_decision: None,
+            spent_so_far: None,
+            matrix: None,
+            force: Some((Tier::Yellow, Outcome::Allowed)),
+        })
+        .await
+        .unwrap_err();
     assert_contains(&err, "but policy gives");
-    assert!(gate.get_decision(&view.request).await.unwrap().grant.is_none());
+    // ...or tries to decide the same request a second time.
+    let err = gate.principal_call_err("debug_redecide", view.decision.clone()).await;
+    assert_contains(&err, "request predates the previous decision");
+    assert!(gate.get_decision(&view.decision).await.unwrap().grant.is_none());
 
     // Scenario 4: a countersign made with the wrong key is rejected.
     let wrong = new_key();
-    let err = gate.countersign_with(&wrong, &view.request).await.unwrap_err();
+    let err = gate.countersign_with(&wrong, &view).await.unwrap_err();
     println!("countersign with wrong key -> REJECTED by validation");
     assert_contains(&err, "approver signature does not verify");
     // The AI agent's own key is not an approver either.
-    let err = gate.countersign_with(&gate.agent, &view.request).await.unwrap_err();
+    let err = gate.countersign_with(&gate.agent, &view).await.unwrap_err();
     assert_contains(&err, "approver signature does not verify");
-    let after = gate.get_decision(&view.request).await.unwrap();
+    let after = gate.get_decision(&view.decision).await.unwrap();
     println!("execution grant after failed attempts: {:?}", after.grant);
     assert!(after.grant.is_none());
 
     // The human countersigns with the approver key.
-    let granted = gate.countersign_with(&gate.approver, &view.request).await.unwrap();
+    let granted = gate.countersign_with(&gate.approver, &view).await.unwrap();
     println!("countersign with approver key -> execution grant: {:?}", granted.grant);
     assert!(granted.grant.is_some());
-    let after = gate.get_decision(&view.request).await.unwrap();
+    let after = gate.get_decision(&view.decision).await.unwrap();
     assert_eq!(after.grant, granted.grant);
     assert_eq!(after.outcome, Outcome::NeedsCountersign, "the decision itself is unchanged");
 
     // One grant per decision.
-    let err = gate.countersign_with(&gate.approver, &view.request).await.unwrap_err();
+    let err = gate.countersign_with(&gate.approver, &view).await.unwrap_err();
     assert_contains(&err, "already has an execution grant");
 
     // Scenario 9: evidence bundle, verified without trusting the node.
-    let json: String = gate.conductor.call(&gate.zome, "export_evidence", view.request.clone()).await;
+    let json: String = gate.conductor.call(&gate.zome, "export_evidence", view.decision.clone()).await;
     let bundle: serde_json::Value = serde_json::from_str(&json).unwrap();
     assert_eq!(bundle["format"], "hologate-evidence/v1");
     assert_eq!(bundle["executable"], true);
@@ -311,8 +318,6 @@ async fn s03_s04_s09_the_380_flight() {
     // verify against the keys named in the mandate and the matrix.
     let agent_key = VerifyingKey::from_bytes(&pub32(&gate.agent)).unwrap();
     assert_eq!(by_kind("TaskMandate")["entry"]["mandate"]["agent_key"], hex(&pub32(&gate.agent)));
-    let req = gate.conductor.call::<_, Option<DecisionView>>(&gate.zome, "get_decision", view.request.clone()).await;
-    assert!(req.is_some());
     let approver_key = VerifyingKey::from_bytes(&pub32(&gate.approver)).unwrap();
     assert_eq!(by_kind("PolicyMatrix")["entry"]["approver_key"], hex(&pub32(&gate.approver)));
     let cs_sig: [u8; 64] = unhex(by_kind("Countersign")["entry"]["approver_sig"].as_str().unwrap())
@@ -337,9 +342,9 @@ async fn s03b_denied_can_never_be_granted() {
 
     let err = gate.principal_call_err("debug_force_grant", view.decision.clone()).await;
     assert_contains(&err, "a Denied decision can never be granted");
-    let err = gate.countersign_with(&gate.approver, &view.request).await.unwrap_err();
+    let err = gate.countersign_with(&gate.approver, &view).await.unwrap_err();
     assert_contains(&err, "nothing to countersign");
-    assert!(gate.get_decision(&view.request).await.unwrap().grant.is_none());
+    assert!(gate.get_decision(&view.decision).await.unwrap().grant.is_none());
 
     // A parked Yellow request (NeedsApproval) also needs the human.
     let mandate = gate.standard_mandate().await;
@@ -347,7 +352,7 @@ async fn s03b_denied_can_never_be_granted() {
     assert_eq!(view.outcome, Outcome::NeedsApproval(reason::MERCHANT.into()));
     let err = gate.principal_call_err("debug_force_grant", view.decision.clone()).await;
     assert_contains(&err, "execution grant requires a valid countersign");
-    let granted = gate.countersign_with(&gate.approver, &view.request).await.unwrap();
+    let granted = gate.countersign_with(&gate.approver, &view).await.unwrap();
     assert!(granted.grant.is_some());
 }
 
@@ -357,14 +362,14 @@ async fn s03c_default_build_has_no_bypass_functions() {
     let gate = Gate::start(false).await;
     let mandate = gate.standard_mandate().await;
     let view = gate.request(&mandate, spend(38_000)).await;
-    for f in ["debug_force_grant", "debug_update_decision", "debug_delete_record"] {
+    for f in ["debug_force_grant", "debug_update_decision", "debug_delete_record", "debug_decide"] {
         let err = gate.principal_call_err(f, view.decision.clone()).await;
         println!("default build -> {f}: {err}");
         assert!(!err.contains("InvalidCommit"), "{f} must not exist, got: {err}");
     }
-    let err = gate.principal_call_err("debug_force_allowed_decision", view.request.clone()).await;
+    let err = gate.principal_call_err("debug_redecide", view.decision.clone()).await;
     assert!(!err.contains("InvalidCommit"), "got: {err}");
-    assert!(gate.get_decision(&view.request).await.unwrap().grant.is_none());
+    assert!(gate.get_decision(&view.decision).await.unwrap().grant.is_none());
 }
 
 /// Scenario 5: a well-formed request whose signature was made by a key that
@@ -435,7 +440,7 @@ async fn s06_grant_scope() {
     let _ = agent_call(
         &gate,
         "countersign",
-        policy::CountersignInput { request: pending.request.clone(), approver_sig: sig },
+        policy::CountersignInput { decision: pending.decision.clone(), approver_sig: sig },
     )
     .await;
     // Replace the policy, mint itself a new grant, revoke, export.
@@ -447,9 +452,9 @@ async fn s06_grant_scope() {
     .await;
     let _ = agent_call(&gate, "grant_agent", gate.agent_pubkey.clone()).await;
     let _ = agent_call(&gate, "revoke_mandate", mandate.clone()).await;
-    let _ = agent_call(&gate, "export_evidence", pending.request.clone()).await;
+    let _ = agent_call(&gate, "export_evidence", pending.decision.clone()).await;
 
-    assert!(gate.get_decision(&pending.request).await.unwrap().grant.is_none());
+    assert!(gate.get_decision(&pending.decision).await.unwrap().grant.is_none());
 
     // The grant is assigned: the secret is useless to any other key...
     let stranger = as_agent(&new_key());
@@ -481,16 +486,18 @@ async fn s07_replay_is_refused() {
     let first = gate.submit(request.clone()).await.unwrap();
     assert_eq!(first.outcome, Outcome::Allowed);
     let err = gate.submit(request.clone()).await.unwrap_err();
-    assert_contains(&err, "nonce has already been used");
-
-    // Same nonce with a different, freshly signed payload is refused too.
-    let reuse = gate.signed_request_with_nonce(&gate.agent, &mandate, spend(100), request.nonce);
-    let err = gate.submit(reuse).await.unwrap_err();
-    assert_contains(&err, "nonce has already been used");
-
-    // The replay spent nothing.
+    assert_contains(&err, "already been submitted");
+    // Still refused later, after other activity.
     let next = gate.request(&mandate, spend(100)).await;
-    assert_eq!(next.spent_so_far, 5_000);
+    assert_eq!(next.spent_so_far, 5_000, "the replay spent nothing");
+    let err = gate.submit(request.clone()).await.unwrap_err();
+    assert_contains(&err, "already been submitted");
+
+    // The nonce is what distinguishes two otherwise identical purchases:
+    // the same spend signed with a fresh nonce is a new request.
+    let again = gate.signed_request(&gate.agent, &mandate, spend(5_000));
+    assert_ne!(again.nonce, request.nonce);
+    assert_eq!(gate.submit(again).await.unwrap().outcome, Outcome::Allowed);
 }
 
 /// Scenario 8: revoke the mandate, then ask under it.
@@ -536,12 +543,206 @@ async fn s10_append_only() {
     }
 
     // Everything is still there and unchanged.
-    let stored = gate.get_decision(&red.request).await.unwrap();
+    let stored = gate.get_decision(&red.decision).await.unwrap();
     assert_eq!(stored, red);
-    let stored = gate.get_decision(&ok.request).await.unwrap();
+    let stored = gate.get_decision(&ok.decision).await.unwrap();
     assert_eq!(stored, ok);
     // The chain still works after the rejected writes.
     assert_eq!(gate.request(&mandate, spend(100)).await.spent_so_far, 5_000);
+}
+
+/// Hardening: a cheating coordinator cannot lie about a mandate's state.
+/// Each attempt is otherwise well-formed and would be Allowed if believed.
+#[tokio::test(flavor = "multi_thread")]
+async fn h01_coordinator_cannot_lie_about_mandate_state() {
+    let gate = Gate::start(true).await;
+    let honest = |request| DebugDecide {
+        request,
+        override_prev: false,
+        prev_decision: None,
+        spent_so_far: None,
+        matrix: None,
+        force: None,
+    };
+
+    // $200 mandate with $150 already spent.
+    let mandate = gate.standard_mandate().await;
+    let d1 = gate.request(&mandate, spend(15_000)).await;
+    assert_eq!(d1.outcome, Outcome::Allowed);
+
+    // The honest answer for another $100 is "parked".
+    let parked = gate.request(&mandate, spend(10_000)).await;
+    assert_eq!(parked.outcome, Outcome::NeedsApproval(reason::TOTAL.into()));
+
+    // Lie 1: pretend this is the first decision under the mandate.
+    let err = gate
+        .cheat(DebugDecide {
+            override_prev: true,
+            prev_decision: None,
+            spent_so_far: Some(0),
+            ..honest(gate.signed_request(&gate.agent, &mandate, spend(10_000)))
+        })
+        .await
+        .unwrap_err();
+    assert_contains(&err, "prev_decision is not the latest decision");
+
+    // Lie 2: link an older decision instead of the latest one.
+    let d3 = gate.request(&mandate, spend(100)).await;
+    assert_eq!((d3.outcome.clone(), d3.spent_so_far), (Outcome::Allowed, 15_000));
+    let err = gate
+        .cheat(DebugDecide {
+            override_prev: true,
+            prev_decision: Some(d1.decision.clone()),
+            spent_so_far: Some(15_000),
+            ..honest(gate.signed_request(&gate.agent, &mandate, spend(4_950)))
+        })
+        .await
+        .unwrap_err();
+    assert_contains(&err, "prev_decision is not the latest decision");
+
+    // Lie 3: right predecessor, wrong arithmetic.
+    let err = gate
+        .cheat(DebugDecide {
+            spent_so_far: Some(0),
+            ..honest(gate.signed_request(&gate.agent, &mandate, spend(10_000)))
+        })
+        .await
+        .unwrap_err();
+    assert_contains(&err, "spent_so_far is 0 but the chain gives 15100");
+
+    // Lie 4: point at a decision that belongs to another mandate.
+    let other = gate.standard_mandate().await;
+    let err = gate
+        .cheat(DebugDecide {
+            override_prev: true,
+            prev_decision: Some(d3.decision.clone()),
+            spent_so_far: Some(0),
+            ..honest(gate.signed_request(&gate.agent, &other, spend(100)))
+        })
+        .await
+        .unwrap_err();
+    assert_contains(&err, "prev_decision belongs to a different mandate");
+
+    // Lie 5: keep judging under the old matrix after the principal moved on.
+    gate.set_matrix(PolicyMatrix::default_at(2)).await;
+    let err = gate
+        .cheat(DebugDecide {
+            matrix: Some(gate.matrix.clone()),
+            ..honest(gate.signed_request(&gate.agent, &mandate, spend(100)))
+        })
+        .await
+        .unwrap_err();
+    assert_contains(&err, "not judged under the principal's latest policy matrix");
+    // The honest coordinator records the Denied.
+    let view = gate.request(&mandate, spend(100)).await;
+    assert_eq!(view.outcome, Outcome::Denied(reason::POLICY_VERSION.into()));
+
+    // With no lies, the cheating entry point behaves like the real one.
+    let fresh = gate
+        .create_mandate_under(&gate.latest_matrix().await, TaskMandate { policy_version: 2, ..gate.mandate() })
+        .await;
+    let view = gate.cheat(honest(gate.signed_request(&gate.agent, &fresh, spend(100)))).await.unwrap();
+    assert_eq!(view.outcome, Outcome::Allowed);
+}
+
+/// Hardening: revocation is enforced by validation, not only by the
+/// coordinator's own check.
+#[tokio::test(flavor = "multi_thread")]
+async fn h02_revocation_is_enforced_by_validation() {
+    let gate = Gate::start(true).await;
+    let mandate = gate.standard_mandate().await;
+    assert_eq!(gate.request(&mandate, spend(5_000)).await.outcome, Outcome::Allowed);
+    let _: ActionHash = gate.conductor.call(&gate.zome, "revoke_mandate", mandate.clone()).await;
+
+    // The cheating coordinator skips the revocation check.
+    let err = gate
+        .cheat(DebugDecide {
+            request: gate.signed_request(&gate.agent, &mandate, spend(100)),
+            override_prev: false,
+            prev_decision: None,
+            spent_so_far: None,
+            matrix: None,
+            force: None,
+        })
+        .await
+        .unwrap_err();
+    assert_contains(&err, "mandate was revoked before this decision");
+}
+
+/// Hardening: a spend the human countersigned uses up the mandate's budget.
+#[tokio::test(flavor = "multi_thread")]
+async fn h03_countersigned_spend_counts_toward_the_total() {
+    let gate = Gate::start(true).await;
+    let mandate = gate.standard_mandate().await; // $200 total
+
+    let small = gate.request(&mandate, spend(5_000)).await;
+    assert_eq!(small.outcome, Outcome::Allowed);
+    let flight = gate.request(&mandate, spend(38_000)).await;
+    assert_eq!(flight.outcome, Outcome::NeedsCountersign);
+    assert_eq!(flight.spent_so_far, 5_000);
+
+    // While it is only parked, it costs nothing.
+    let view = gate.request(&mandate, spend(100)).await;
+    assert_eq!((view.outcome.clone(), view.spent_so_far), (Outcome::Allowed, 5_000));
+
+    // The human approves the $380.
+    gate.countersign_with(&gate.approver, &flight).await.unwrap();
+
+    // $50 + $1 + $380 = $431 is now spent under a $200 mandate.
+    let view = gate.request(&mandate, spend(100)).await;
+    assert_eq!(view.spent_so_far, 43_100);
+    assert_eq!(view.outcome, Outcome::NeedsApproval(reason::TOTAL.into()));
+    // It is counted once, not again on the next request.
+    let view = gate.request(&mandate, spend(100)).await;
+    assert_eq!(view.spent_so_far, 43_100);
+
+    // A cheating coordinator cannot leave the approved spend out.
+    let err = gate
+        .cheat(DebugDecide {
+            request: gate.signed_request(&gate.agent, &mandate, spend(100)),
+            override_prev: false,
+            prev_decision: None,
+            spent_so_far: Some(5_100),
+            matrix: None,
+            force: None,
+        })
+        .await
+        .unwrap_err();
+    assert_contains(&err, "spent_so_far is 5100 but the chain gives 43100");
+
+    // Another mandate is not charged for it.
+    let other = gate.standard_mandate().await;
+    assert_eq!(gate.request(&other, spend(100)).await.spent_so_far, 0);
+}
+
+/// Hardening: one execution grant per decision, enforced by validation.
+#[tokio::test(flavor = "multi_thread")]
+async fn h04_one_grant_per_decision() {
+    let gate = Gate::start(true).await;
+    let mandate = gate.standard_mandate().await;
+
+    // An Allowed decision already has its grant.
+    let ok = gate.request(&mandate, spend(5_000)).await;
+    let err = gate.principal_call_err("debug_force_grant", ok.decision.clone()).await;
+    assert_contains(&err, "this decision already has an execution grant");
+    // Still refused after more activity on the chain.
+    let red = gate.request(&mandate, spend(38_000)).await;
+    gate.request(&mandate, spend(100)).await;
+    let err = gate.principal_call_err("debug_force_grant", ok.decision.clone()).await;
+    assert_contains(&err, "this decision already has an execution grant");
+
+    // The index link can only point from a decision to its own grant.
+    let err = gate
+        .principal_call_err("debug_link", (red.decision.clone(), ok.grant.clone().unwrap()))
+        .await;
+    assert_contains(&err, "link target does not grant the base decision");
+    assert!(gate.get_decision(&red.decision).await.unwrap().grant.is_none());
+
+    // After a real countersign the grant is found, and is the only one.
+    let granted = gate.countersign_with(&gate.approver, &red).await.unwrap();
+    assert_eq!(gate.get_decision(&red.decision).await.unwrap().grant, granted.grant);
+    let err = gate.countersign_with(&gate.approver, &red).await.unwrap_err();
+    assert_contains(&err, "already has an execution grant");
 }
 
 fn hex(bytes: &[u8]) -> String {

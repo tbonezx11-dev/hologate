@@ -101,57 +101,53 @@ fn record_view(kind: &str, record: &Record) -> ExternResult<Value> {
     }))
 }
 
-/// JSON evidence bundle for one request: matrix, mandate, request, decision,
+/// JSON evidence bundle for one decision: matrix, mandate, request, decision,
 /// and the countersign and execution grant if they exist.
 #[hdk_extern]
-pub fn export_evidence(request: ActionHash) -> ExternResult<String> {
-    if call_info()?.provenance != agent_info()?.agent_initial_pubkey {
-        return Err(guest_err("only the principal may call this function"));
-    }
-    let request_record = local_record(&request, "request")?;
+pub fn export_evidence(decision: ActionHash) -> ExternResult<String> {
+    assert_principal()?;
+    let decision_record = local_record(&decision, "decision")?;
+    let decision_entry: ActionDecision = entry_of(&decision_record)?;
+    let request_record = local_record(&decision_entry.request, "request")?;
     let request_entry: ActionRequest = entry_of(&request_record)?;
     let mandate_record = local_record(&request_entry.mandate, "mandate")?;
     let mandate_entry: TaskMandateEntry = entry_of(&mandate_record)?;
-    let matrix_record = local_record(&mandate_entry.matrix, "matrix")?;
 
-    let mut records = vec![
-        record_view("PolicyMatrix", &matrix_record)?,
-        record_view("TaskMandate", &mandate_record)?,
-        record_view("ActionRequest", &request_record)?,
-    ];
+    let mut records = vec![record_view(
+        "PolicyMatrix",
+        &local_record(&mandate_entry.matrix, "matrix")?,
+    )?];
+    // The matrix the decision was judged under, if the principal had moved on.
+    if decision_entry.matrix != mandate_entry.matrix {
+        records.push(record_view(
+            "PolicyMatrix",
+            &local_record(&decision_entry.matrix, "matrix")?,
+        )?);
+    }
+    records.push(record_view("TaskMandate", &mandate_record)?);
+    records.push(record_view("ActionRequest", &request_record)?);
+    records.push(record_view("ActionDecision", &decision_record)?);
 
     let mut executable = false;
-    if let Some((decision_hash, decision)) = decision_for(&request)? {
-        if decision.matrix != mandate_entry.matrix {
+    if let Some(grant_hash) = grant_for(&decision, &decision_entry)? {
+        let grant_record = local_record(&grant_hash, "grant")?;
+        let grant: ExecutionGrant = entry_of(&grant_record)?;
+        if let Some(cs_hash) = &grant.countersign {
             records.push(record_view(
-                "PolicyMatrix",
-                &local_record(&decision.matrix, "matrix")?,
+                "Countersign",
+                &local_record(cs_hash, "countersign")?,
             )?);
         }
-        records.push(record_view(
-            "ActionDecision",
-            &local_record(&decision_hash, "decision")?,
-        )?);
-        if let Some((grant_hash, grant)) = grant_for(&decision_hash)? {
-            if let Some(cs_hash) = &grant.countersign {
-                records.push(record_view(
-                    "Countersign",
-                    &local_record(cs_hash, "countersign")?,
-                )?);
-            }
-            records.push(record_view(
-                "ExecutionGrant",
-                &local_record(&grant_hash, "grant")?,
-            )?);
-            executable = true;
-        }
+        records.push(record_view("ExecutionGrant", &grant_record)?);
+        executable = true;
     }
 
     let bundle = json!({
         "format": EVIDENCE_FORMAT,
         "dna_hash": hex(dna_info()?.hash.get_raw_39()),
         "principal": hex(agent_info()?.agent_initial_pubkey.get_raw_39()),
-        "request": hex(request.get_raw_39()),
+        "request": hex(decision_entry.request.get_raw_39()),
+        "decision": hex(decision.get_raw_39()),
         "executable": executable,
         "records": records,
         "how_to_verify": "For each record: action_hash is the Holochain hash of action_msgpack, \

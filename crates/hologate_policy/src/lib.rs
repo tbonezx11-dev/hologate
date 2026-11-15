@@ -336,6 +336,14 @@ pub fn spent_after(prev_spent: Cents, prev_kind: &ActionKind, prev_outcome: &Out
     }
 }
 
+/// Add spends that the human approved by countersignature since the previous
+/// decision. They consume the mandate's budget like any other spend.
+/// Saturates: a total at `u64::MAX` makes every further spend overflow and
+/// be Denied.
+pub fn add_countersigned(spent: Cents, amounts: impl IntoIterator<Item = Cents>) -> Cents {
+    amounts.into_iter().fold(spent, |acc, a| acc.saturating_add(a))
+}
+
 /// Matrix invariants (spec 4.4). Phase 1 simplification: `version >= 1`
 /// rather than "exactly previous + 1".
 pub fn validate_matrix(matrix: &PolicyMatrix) -> Result<(), String> {

@@ -282,6 +282,17 @@ fn spent_after_counts_only_allowed() {
 }
 
 #[test]
+fn countersigned_spend_consumes_budget() {
+    assert_eq!(add_countersigned(100, []), 100);
+    assert_eq!(add_countersigned(100, [38_000, 50]), 38_150);
+    assert_eq!(add_countersigned(u64::MAX - 1, [5]), u64::MAX);
+    // After a countersigned $380 under a $200 mandate, even $1 is parked.
+    let spent = add_countersigned(0, [38_000]);
+    let req = Request { agent_key: AGENT, kind: spend(100) };
+    assert_eq!(evaluate(&matrix(), &mandate(), &req, NOW, spent), Outcome::NeedsApproval(reason::TOTAL.into()));
+}
+
+#[test]
 fn canonical_bytes_bind_every_field() {
     let base = canonical_request_bytes(&[1; 39], &AGENT, &spend(8_900), &[2; 16]);
     assert_eq!(base, canonical_request_bytes(&[1; 39], &AGENT, &spend(8_900), &[2; 16]));

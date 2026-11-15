@@ -12,6 +12,18 @@ use policy_integrity::hologate_policy::{
 use policy_integrity::{ActionRequest, PolicyMatrixEntry, TaskMandateEntry};
 use std::path::PathBuf;
 
+/// Input of the test-only `debug_decide` function (mirrors the type in the
+/// coordinator's `bypass` module, which exists only in the bypass build).
+#[derive(serde::Serialize, serde::Deserialize, Debug, Clone)]
+pub struct DebugDecide {
+    pub request: ActionRequest,
+    pub override_prev: bool,
+    pub prev_decision: Option<ActionHash>,
+    pub spent_so_far: Option<Cents>,
+    pub matrix: Option<ActionHash>,
+    pub force: Option<(policy_integrity::hologate_policy::Tier, policy_integrity::hologate_policy::Outcome)>,
+}
+
 pub const HOUR_US: i64 = 3_600_000_000;
 
 pub fn new_key() -> SigningKey {
@@ -51,6 +63,8 @@ pub struct Gate {
     /// The human's countersigning key.
     pub approver: SigningKey,
     pub matrix: ActionHash,
+    /// The most recent matrix set through `set_matrix`.
+    pub latest_matrix: std::sync::Mutex<ActionHash>,
 }
 
 impl Gate {
@@ -93,6 +107,7 @@ impl Gate {
             agent_pubkey,
             cap_secret,
             approver,
+            latest_matrix: std::sync::Mutex::new(matrix.clone()),
             matrix,
         }
     }
@@ -128,6 +143,23 @@ impl Gate {
             )
             .await
             .map_err(|e| format!("{e:?}"))
+    }
+
+    pub async fn create_mandate_under(&self, matrix: &ActionHash, mandate: TaskMandate) -> ActionHash {
+        self.conductor
+            .call(
+                &self.zome,
+                "create_mandate",
+                TaskMandateEntry {
+                    mandate,
+                    matrix: matrix.clone(),
+                },
+            )
+            .await
+    }
+
+    pub async fn latest_matrix(&self) -> ActionHash {
+        self.latest_matrix.lock().unwrap().clone()
     }
 
     pub async fn create_mandate(&self, mandate: TaskMandate) -> ActionHash {
@@ -184,28 +216,54 @@ impl Gate {
             .unwrap()
     }
 
-    pub async fn get_decision(&self, request: &ActionHash) -> Option<DecisionView> {
+    pub async fn get_decision(&self, decision: &ActionHash) -> Option<DecisionView> {
         self.conductor
             .call_from(
                 &self.agent_pubkey,
                 Some(self.cap_secret),
                 &self.zome,
                 "get_decision",
-                request.clone(),
+                decision.clone(),
             )
             .await
     }
 
-    pub async fn countersign_with(&self, key: &SigningKey, request: &ActionHash) -> Result<DecisionView, String> {
+    /// Countersign a parked decision: `key` signs the request's hash.
+    pub async fn countersign_with(&self, key: &SigningKey, view: &DecisionView) -> Result<DecisionView, String> {
         self.conductor
             .call_fallible(
                 &self.zome,
                 "countersign",
                 CountersignInput {
-                    request: request.clone(),
-                    approver_sig: Signature(key.sign(request.get_raw_39()).to_bytes()),
+                    decision: view.decision.clone(),
+                    approver_sig: Signature(key.sign(view.request.get_raw_39()).to_bytes()),
                 },
             )
+            .await
+            .map_err(|e| format!("{e:?}"))
+    }
+
+    /// Set the principal's next policy matrix (same approver key).
+    pub async fn set_matrix(&self, matrix: PolicyMatrix) -> ActionHash {
+        let hash: ActionHash = self
+            .conductor
+            .call(
+                &self.zome,
+                "set_policy_matrix",
+                PolicyMatrixEntry {
+                    matrix,
+                    approver_key: pub32(&self.approver),
+                },
+            )
+            .await;
+        *self.latest_matrix.lock().unwrap() = hash.clone();
+        hash
+    }
+
+    /// A call to the test-only cheating coordinator.
+    pub async fn cheat(&self, input: DebugDecide) -> Result<DecisionView, String> {
+        self.conductor
+            .call_fallible(&self.zome, "debug_decide", input)
             .await
             .map_err(|e| format!("{e:?}"))
     }

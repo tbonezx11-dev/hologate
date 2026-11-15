@@ -1,9 +1,14 @@
 //! HoloGate coordinator zome: the functions the principal and the AI agent
 //! call. It decides and logs; `policy_integrity` enforces. A bug here can
 //! produce a failed call, but not an invalid record on the chain.
+//!
+//! Nothing on the request path reads the whole chain. Lookups are by hash,
+//! by link, or by walking a short, bounded slice back from the chain head.
 
 use hdk::prelude::*;
-use policy_integrity::hologate_policy::{classify, evaluate, spent_after, Cents, Outcome, Request, Tier};
+use policy_integrity::hologate_policy::{
+    add_countersigned, classify, evaluate, spent_after, Cents, Outcome, Request, Tier,
+};
 use policy_integrity::*;
 use std::collections::{BTreeSet, HashSet};
 
@@ -28,21 +33,11 @@ pub(crate) fn guest_err(msg: impl Into<String>) -> WasmError {
 
 /// Defence in depth: these functions are also simply absent from the AI
 /// agent's cap grant, so the conductor refuses them before this runs.
-fn assert_principal() -> ExternResult<()> {
+pub(crate) fn assert_principal() -> ExternResult<()> {
     if call_info()?.provenance != agent_info()?.agent_initial_pubkey {
         return Err(guest_err("only the principal may call this function"));
     }
     Ok(())
-}
-
-/// All records of one entry type on the principal's own chain, oldest first.
-pub(crate) fn chain_records(unit: UnitEntryTypes) -> ExternResult<Vec<Record>> {
-    let entry_type: EntryType = unit.try_into()?;
-    query(
-        ChainQueryFilter::new()
-            .entry_type(entry_type)
-            .include_entries(true),
-    )
 }
 
 pub(crate) fn entry_of<T>(record: &Record) -> ExternResult<T>
@@ -56,8 +51,13 @@ where
         .ok_or_else(|| guest_err("record has no app entry"))
 }
 
+/// A record by its action hash. Unlike `get`, this still returns a record
+/// that has been deleted (a revoked mandate stays on the record).
 pub(crate) fn local_record(hash: &ActionHash, what: &str) -> ExternResult<Record> {
-    get(hash.clone(), GetOptions::local())?.ok_or_else(|| guest_err(format!("{what} not found")))
+    match get_details(hash.clone(), GetOptions::local())? {
+        Some(Details::Record(details)) => Ok(details.record),
+        _ => Err(guest_err(format!("{what} not found"))),
+    }
 }
 
 fn is_revoked(mandate: &ActionHash) -> ExternResult<bool> {
@@ -67,43 +67,145 @@ fn is_revoked(mandate: &ActionHash) -> ExternResult<bool> {
     }
 }
 
-/// The principal's current policy matrix: the most recent one on the chain.
+/// The principal's current policy matrix. Reads the whole chain, so it is
+/// used only by the rare principal calls, never on the request path.
 fn latest_matrix() -> ExternResult<Option<(ActionHash, PolicyMatrixEntry)>> {
-    match chain_records(UnitEntryTypes::PolicyMatrix)?.last() {
+    let entry_type: EntryType = UnitEntryTypes::PolicyMatrix.try_into()?;
+    let records = query(
+        ChainQueryFilter::new()
+            .entry_type(entry_type)
+            .include_entries(true),
+    )?;
+    match records.last() {
         Some(record) => Ok(Some((record.action_address().clone(), entry_of(record)?))),
         None => Ok(None),
     }
 }
 
-/// Latest decision recorded under a mandate, with its hash.
-fn latest_decision(mandate: &ActionHash) -> ExternResult<Option<(ActionHash, ActionDecision)>> {
-    for record in chain_records(UnitEntryTypes::ActionDecision)?.iter().rev() {
-        let decision: ActionDecision = entry_of(record)?;
-        if &decision.mandate == mandate {
-            return Ok(Some((record.action_address().clone(), decision)));
-        }
-    }
-    Ok(None)
+/// Where a mandate stands right now, as the integrity zome will re-derive it.
+pub(crate) struct MandateState {
+    pub prev_decision: Option<ActionHash>,
+    pub spent_so_far: Cents,
+    /// The principal's latest matrix as of the chain head.
+    pub matrix: ActionHash,
 }
 
-pub(crate) fn decision_for(request: &ActionHash) -> ExternResult<Option<(ActionHash, ActionDecision)>> {
-    for record in chain_records(UnitEntryTypes::ActionDecision)? {
-        let decision: ActionDecision = entry_of(&record)?;
-        if &decision.request == request {
-            return Ok(Some((record.action_address().clone(), decision)));
-        }
-    }
-    Ok(None)
+fn typed_entry(def: &AppEntryDef, entry_hash: &EntryHash) -> ExternResult<Option<EntryTypes>> {
+    let entry = must_get_entry(entry_hash.clone())?;
+    EntryTypes::deserialize_from_type(def.zome_index(), def.entry_index(), entry.as_content())
 }
 
-pub(crate) fn grant_for(decision: &ActionHash) -> ExternResult<Option<(ActionHash, ExecutionGrant)>> {
-    for record in chain_records(UnitEntryTypes::ExecutionGrant)? {
-        let grant: ExecutionGrant = entry_of(&record)?;
-        if &grant.decision == decision {
-            return Ok(Some((record.action_address().clone(), grant)));
+/// Walk back from the chain head to the latest decision under this mandate
+/// (or to the mandate's creation), collecting what happened in between:
+/// a newer matrix, and spends the human countersigned.
+///
+/// The walk starts with a few actions and widens only if it has to, so in
+/// steady use it touches a handful of records however long the chain is.
+pub(crate) fn mandate_state(mandate_hash: &ActionHash) -> ExternResult<MandateState> {
+    let mandate_record = local_record(mandate_hash, "mandate")?;
+    let mandate: TaskMandateEntry = entry_of(&mandate_record)?;
+    let mandate_seq = mandate_record.action().action_seq();
+
+    let info = agent_info()?;
+    let (head, head_seq, _) = info.chain_head;
+    let span = head_seq.saturating_sub(mandate_seq).saturating_add(1);
+
+    let mut take: u32 = 8;
+    loop {
+        let n = take.min(span);
+        let activity = must_get_agent_activity(
+            info.agent_initial_pubkey.clone(),
+            ChainFilter::take(head.clone(), n),
+        )?;
+
+        let mut newer_matrix: Option<ActionHash> = None;
+        let mut countersigned: Vec<Cents> = Vec::new();
+        // Newest first.
+        for item in &activity {
+            let hash = item.action.as_hash();
+            if hash == mandate_hash {
+                break;
+            }
+            let ActionData::Create(CreateData {
+                entry_type: EntryType::App(def),
+                entry_hash,
+            }) = &item.action.action().data
+            else {
+                continue;
+            };
+            match unit_type_of(def)? {
+                Some(UnitEntryTypes::PolicyMatrix) => {
+                    if newer_matrix.is_none() {
+                        newer_matrix = Some(hash.clone());
+                    }
+                }
+                Some(UnitEntryTypes::ExecutionGrant) => {
+                    if let Some(EntryTypes::ExecutionGrant(grant)) = typed_entry(def, entry_hash)? {
+                        if grant.countersign.is_some() {
+                            let granted: ActionDecision =
+                                entry_of(&local_record(&grant.decision, "decision")?)?;
+                            if &granted.mandate == mandate_hash {
+                                let request: ActionRequest =
+                                    entry_of(&local_record(&granted.request, "request")?)?;
+                                countersigned.push(request.kind.spend_amount());
+                            }
+                        }
+                    }
+                }
+                Some(UnitEntryTypes::ActionDecision) => {
+                    if let Some(EntryTypes::ActionDecision(prev)) = typed_entry(def, entry_hash)? {
+                        if &prev.mandate == mandate_hash {
+                            let prev_request: ActionRequest =
+                                entry_of(&local_record(&prev.request, "request")?)?;
+                            let base = spent_after(prev.spent_so_far, &prev_request.kind, &prev.outcome)
+                                .ok_or_else(|| guest_err("cumulative spend overflow"))?;
+                            return Ok(MandateState {
+                                prev_decision: Some(hash.clone()),
+                                spent_so_far: add_countersigned(base, countersigned),
+                                matrix: newer_matrix.unwrap_or(prev.matrix),
+                            });
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
+
+        if n >= span {
+            // Reached the mandate's creation: no decision under it yet.
+            return Ok(MandateState {
+                prev_decision: None,
+                spent_so_far: add_countersigned(0, countersigned),
+                matrix: newer_matrix.unwrap_or(mandate.matrix),
+            });
+        }
+        take = take.saturating_mul(4);
     }
-    Ok(None)
+}
+
+/// The execution grant for a decision, if there is one. By entry hash for an
+/// Allowed decision (its grant's content is fully determined), by index link
+/// for a countersigned one.
+pub(crate) fn grant_for(
+    decision_hash: &ActionHash,
+    decision: &ActionDecision,
+) -> ExternResult<Option<ActionHash>> {
+    if decision.outcome.is_allowed() {
+        let entry_hash = hash_entry(&ExecutionGrant {
+            decision: decision_hash.clone(),
+            countersign: None,
+        })?;
+        return Ok(get(entry_hash, GetOptions::local())?.map(|r| r.action_address().clone()));
+    }
+    let links = get_links(
+        LinkQuery::try_new(decision_hash.clone(), LinkTypes::DecisionToGrant)?,
+        GetStrategy::Local,
+    )?;
+    Ok(links.into_iter().find_map(|l| l.target.into_action_hash()))
+}
+
+pub(crate) fn decision_at(hash: &ActionHash) -> ExternResult<ActionDecision> {
+    entry_of(&local_record(hash, "decision")?)
 }
 
 // ---------- principal functions ----------
@@ -155,7 +257,10 @@ pub fn grant_agent(agent: AgentPubKey) -> ExternResult<CapSecret> {
 
 #[derive(Serialize, Deserialize, Debug, Clone)]
 pub struct CountersignInput {
-    pub request: ActionHash,
+    /// The parked decision being approved.
+    pub decision: ActionHash,
+    /// Approver key's ed25519 signature over the raw 39 bytes of the
+    /// decision's request hash.
     pub approver_sig: Signature,
 }
 
@@ -163,28 +268,33 @@ pub struct CountersignInput {
 #[hdk_extern]
 pub fn countersign(input: CountersignInput) -> ExternResult<DecisionView> {
     assert_principal()?;
-    let (decision_hash, decision) =
-        decision_for(&input.request)?.ok_or_else(|| guest_err("no decision for this request"))?;
+    let decision = decision_at(&input.decision)?;
     if !decision.outcome.is_pending_human() {
         return Err(guest_err(format!(
             "decision outcome is {:?}; nothing to countersign",
             decision.outcome
         )));
     }
-    if grant_for(&decision_hash)?.is_some() {
+    if grant_for(&input.decision, &decision)?.is_some() {
         return Err(guest_err("this decision already has an execution grant"));
     }
     let countersign = create_entry(EntryTypes::Countersign(Countersign {
-        request: input.request.clone(),
+        request: decision.request.clone(),
         approver_sig: input.approver_sig,
     }))?;
     let grant = create_entry(EntryTypes::ExecutionGrant(ExecutionGrant {
-        decision: decision_hash.clone(),
+        decision: input.decision.clone(),
         countersign: Some(countersign),
     }))?;
+    create_link(
+        input.decision.clone(),
+        grant.clone(),
+        LinkTypes::DecisionToGrant,
+        (),
+    )?;
     Ok(DecisionView {
-        request: input.request,
-        decision: decision_hash,
+        request: decision.request,
+        decision: input.decision,
         grant: Some(grant),
         tier: decision.tier,
         outcome: decision.outcome,
@@ -211,34 +321,15 @@ pub struct DecisionView {
     pub spent_so_far: Cents,
 }
 
-/// Record a signed request, decide it, and record the decision. An execution
-/// grant is written only when the outcome is `Allowed`.
-#[hdk_extern]
-pub fn request_action(request: ActionRequest) -> ExternResult<DecisionView> {
-    // Checks the integrity zome cannot make: revocation and nonce replay.
-    if is_revoked(&request.mandate)? {
-        return Err(guest_err("mandate has been revoked"));
-    }
-    for record in chain_records(UnitEntryTypes::ActionRequest)? {
-        let earlier: ActionRequest = entry_of(&record)?;
-        if earlier.nonce == request.nonce {
-            return Err(guest_err("nonce has already been used"));
-        }
-    }
-
+/// Write the request, the decision and (only if Allowed) the grant, using
+/// the given view of the mandate's state.
+pub(crate) fn record_request(
+    request: ActionRequest,
+    state: MandateState,
+    forced: Option<(Tier, Outcome)>,
+) -> ExternResult<DecisionView> {
     let mandate: TaskMandateEntry = entry_of(&local_record(&request.mandate, "mandate")?)?;
-    let (matrix_hash, matrix) =
-        latest_matrix()?.ok_or_else(|| guest_err("no policy matrix has been set"))?;
-
-    let (prev_decision, spent_so_far) = match latest_decision(&request.mandate)? {
-        None => (None, 0),
-        Some((hash, prev)) => {
-            let prev_request: ActionRequest = entry_of(&local_record(&prev.request, "request")?)?;
-            let spent = spent_after(prev.spent_so_far, &prev_request.kind, &prev.outcome)
-                .ok_or_else(|| guest_err("cumulative spend overflow"))?;
-            (Some(hash), spent)
-        }
-    };
+    let matrix: PolicyMatrixEntry = entry_of(&local_record(&state.matrix, "matrix")?)?;
 
     let request_hash = create_entry(EntryTypes::ActionRequest(request.clone()))?;
     // "Now" for the policy is the recorded time of the request itself, so the
@@ -248,26 +339,31 @@ pub fn request_action(request: ActionRequest) -> ExternResult<DecisionView> {
         .timestamp()
         .as_micros();
 
-    let tier = classify(&matrix.matrix, &request.kind);
-    let outcome = evaluate(
-        &matrix.matrix,
-        &mandate.mandate,
-        &Request {
-            agent_key: request.agent_key,
-            kind: request.kind.clone(),
-        },
-        at_us,
-        spent_so_far,
-    );
+    let (tier, outcome) = match forced {
+        Some(forced) => forced,
+        None => (
+            classify(&matrix.matrix, &request.kind),
+            evaluate(
+                &matrix.matrix,
+                &mandate.mandate,
+                &Request {
+                    agent_key: request.agent_key,
+                    kind: request.kind.clone(),
+                },
+                at_us,
+                state.spent_so_far,
+            ),
+        ),
+    };
 
     let decision_hash = create_entry(EntryTypes::ActionDecision(ActionDecision {
         request: request_hash.clone(),
         mandate: request.mandate.clone(),
-        matrix: matrix_hash,
+        matrix: state.matrix,
         tier,
         outcome: outcome.clone(),
-        spent_so_far,
-        prev_decision,
+        spent_so_far: state.spent_so_far,
+        prev_decision: state.prev_decision,
     }))?;
 
     let grant = if outcome.is_allowed() {
@@ -285,22 +381,40 @@ pub fn request_action(request: ActionRequest) -> ExternResult<DecisionView> {
         grant,
         tier,
         outcome,
-        spent_so_far,
+        spent_so_far: state.spent_so_far,
     })
 }
 
+/// Record a signed request, decide it, and record the decision. An execution
+/// grant is written only when the outcome is `Allowed`.
 #[hdk_extern]
-pub fn get_decision(request: ActionHash) -> ExternResult<Option<DecisionView>> {
-    let Some((decision_hash, decision)) = decision_for(&request)? else {
+pub fn request_action(request: ActionRequest) -> ExternResult<DecisionView> {
+    if is_revoked(&request.mandate)? {
+        return Err(guest_err("mandate has been revoked"));
+    }
+    // Replay: the identical signed request is already on the chain. The nonce
+    // is what makes two otherwise equal requests different.
+    if get(hash_entry(&request)?, GetOptions::local())?.is_some() {
+        return Err(guest_err("this signed request has already been submitted"));
+    }
+    let state = mandate_state(&request.mandate)?;
+    record_request(request, state, None)
+}
+
+/// Look up a decision by its hash (returned by `request_action`).
+#[hdk_extern]
+pub fn get_decision(decision: ActionHash) -> ExternResult<Option<DecisionView>> {
+    let Some(record) = get(decision.clone(), GetOptions::local())? else {
         return Ok(None);
     };
-    let grant = grant_for(&decision_hash)?.map(|(hash, _)| hash);
+    let entry: ActionDecision = entry_of(&record)?;
+    let grant = grant_for(&decision, &entry)?;
     Ok(Some(DecisionView {
-        request,
-        decision: decision_hash,
+        request: entry.request,
+        decision,
         grant,
-        tier: decision.tier,
-        outcome: decision.outcome,
-        spent_so_far: decision.spent_so_far,
+        tier: entry.tier,
+        outcome: entry.outcome,
+        spent_so_far: entry.spent_so_far,
     }))
 }
