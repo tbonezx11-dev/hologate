@@ -148,14 +148,69 @@ function buildServer(session, mandateSummary) {
   return server;
 }
 
+/**
+ * The gate, connected on demand. The conductor may not be running when the
+ * MCP client starts this server, and it may be restarted later (which also
+ * changes the stored connection token). So: connect on first use, and on a
+ * connection failure read the credentials again and retry once.
+ */
+class ReconnectingGate {
+  #gate = null;
+  #app = null;
+
+  async #open() {
+    const creds = loadCredentials("agent");
+    this.#app = await connectAppWithToken(creds.app_port, fromHex(creds.app_token_hex));
+    const caller = new Caller(this.#app, cellOf(this.#app), {
+      key: new SigningKey(fromHex(creds.agent_seed_hex)),
+      capSecret: fromHex(creds.cap_secret_hex),
+    });
+    this.#gate = new AgentGate(caller, creds.mandate_id);
+    log(`connected to the conductor on port ${creds.app_port}, mandate ${creds.mandate_id}`);
+  }
+
+  async #drop() {
+    try {
+      await this.#app?.client.close();
+    } catch {}
+    this.#app = null;
+    this.#gate = null;
+  }
+
+  async #use(fn) {
+    for (let attempt = 0; ; attempt++) {
+      try {
+        if (!this.#gate) await this.#open();
+        return await fn(this.#gate);
+      } catch (e) {
+        const connection = /could not connect|websocket|socket|not open|closed|ECONNREFUSED|timed? ?out|AggregateError/i.test(String(e?.message ?? e));
+        if (!connection) throw e;
+        await this.#drop();
+        if (attempt >= 1) {
+          throw new Error(
+            "HoloGate cannot reach its local conductor, so nothing can be decided or sent. " +
+              "Ask the user to start it (`npm run services --prefix mcp-server start` in the hologate folder).",
+          );
+        }
+      }
+    }
+  }
+
+  request(kind) {
+    return this.#use((g) => g.request(kind));
+  }
+  decision(decisionId) {
+    return this.#use((g) => g.decision(decisionId));
+  }
+  isGranted(decisionId) {
+    return this.#use((g) => g.isGranted(decisionId));
+  }
+}
+
 async function main() {
+  // Needs only the stored credentials, not a running conductor.
   const creds = loadCredentials("agent");
-  const app = await connectAppWithToken(creds.app_port, fromHex(creds.app_token_hex));
-  const caller = new Caller(app, cellOf(app), {
-    key: new SigningKey(fromHex(creds.agent_seed_hex)),
-    capSecret: fromHex(creds.cap_secret_hex),
-  });
-  const gate = new AgentGate(caller, creds.mandate_id);
+  const gate = new ReconnectingGate();
   const vault = Vault.fromFile(process.env.HOLOGATE_VAULT_FILE ?? join(HERE, "../fixtures/vault.fake.json"));
   const session = new AgentSession({
     gate,
@@ -173,7 +228,7 @@ async function main() {
     transport,
     onerror: (e) => log("error", e.message),
   });
-  log(`ready. mandate ${creds.mandate_id}, allowed sites: ${creds.allowed_origins.join(", ")}`);
+  log(`ready. allowed sites: ${creds.allowed_origins.join(", ")}. The conductor is contacted on first use.`);
 }
 
 main().catch((e) => {

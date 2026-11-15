@@ -67,27 +67,33 @@ npm run test:mcp
 
 ## Use it with a real MCP client
 
-This needs three terminals, each inside `nix develop` at the repo root. Setup writes two items to your macOS login Keychain (`hologate-agent` and `hologate-principal`). That is a change outside this folder, so it is a step for you to run.
+Setup writes two items to your macOS login Keychain (`hologate-agent` and `hologate-principal`). That is a change outside this folder, so it is a step for you to run. Run these from the repo root.
 
-1. Start the conductor. It keeps its chain in `.run/conductor/` and uses ports 4480 (admin) and 4481 (app).
-
-```bash
-npm run conductor --prefix mcp-server
-```
-
-2. Start the mock travel site on port 4580.
+1. Start the conductor and the mock travel site in the background. They keep running when you close the terminal or quit Claude Desktop. The conductor keeps its chain in `.run/conductor/` and uses ports 4480 (admin) and 4481 (app); the site is at `http://127.0.0.1:4580`. Logs are in `.run/logs/`.
 
 ```bash
-npm run mock-site --prefix mcp-server
+npm run services --prefix mcp-server start
 ```
 
-3. Create the keys, the policy and a mandate. Edit `fixtures/mandate.example.json` first if you want different limits.
+2. Check they are up (use `stop` in place of `status` to stop them).
 
 ```bash
-npm run setup --prefix mcp-server
+npm run services --prefix mcp-server status
 ```
 
-4. Point your MCP client at the server. For Claude Desktop, add this to `~/Library/Application Support/Claude/claude_desktop_config.json`, with the two paths filled in (`which node` inside `nix develop` gives the first):
+3. Create the keys, the policy and a mandate. Edit `fixtures/mandate.example.json` first if you want different limits. This one needs the dev shell.
+
+```bash
+nix develop -c npm run setup --prefix mcp-server
+```
+
+4. Point your MCP client at the server. For Claude Desktop, quit the app first, then run:
+
+```bash
+python3 mcp-server/scripts/claude-desktop-config.py add
+```
+
+   Claude Desktop writes its config back when it quits, so an edit made while it is running is lost. The script refuses to edit while the app is running; with `--wait` it waits in the background for the app to quit and then makes the change. It saves a backup first. `remove` takes the entry out again. The entry it writes looks like this:
 
 ```json
 {
@@ -103,10 +109,10 @@ npm run setup --prefix mcp-server
 5. When the model says something needs your approval, review and answer in a terminal:
 
 ```bash
-npm run approve --prefix mcp-server
+nix develop -c npm run approve --prefix mcp-server
 ```
 
-After restarting the conductor, its start script refreshes the stored connection tokens, so restart your MCP client too.
+The server contacts the conductor on first use and reconnects if the conductor is restarted, so the order you start things in does not matter.
 
 To remove the Keychain items later:
 

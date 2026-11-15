@@ -99,7 +99,8 @@ export class AgentSession {
     let d;
     try {
       d = await this.gate.decision(requestId);
-    } catch {
+    } catch (e) {
+      if (/cannot reach its local conductor/.test(String(e?.message))) throw e;
       d = null;
     }
     if (!d) return { status: "unknown", message: "no such request" };
