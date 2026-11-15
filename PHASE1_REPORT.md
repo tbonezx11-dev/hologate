@@ -88,4 +88,4 @@ From the build:
 
 ## Secrets check
 
-`git log -p | grep -iE "sk_|whsec_|secret"` returns only: the word "secret" in prose and comments, the Holochain `CapSecret` type and `cap_secret` variable names, the empty placeholder names `STRIPE_SECRET_KEY=` and `STRIPE_WEBHOOK_SECRET=` in `.env.example`, and `risk_`-style substring matches. No key material. No `.env` file was ever committed.
+`git log -p | grep -iE "sk_|whsec_|secret"` returns only: the word "secret" in prose and comments, the Holochain `CapSecret` type and `cap_secret` variable names, and the empty placeholder names `STRIPE_SECRET_KEY=` and `STRIPE_WEBHOOK_SECRET=` in `.env.example`. No key material. No `.env` file was ever committed.
