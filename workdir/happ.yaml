@@ -1,0 +1,18 @@
+manifest_version: '0'
+name: hologate
+description: null
+roles:
+- name: hologate
+  provisioning:
+    strategy: create
+    deferred: false
+  dna:
+    path: ../dnas/hologate/workdir/hologate.dna
+    modifiers:
+      network_seed: null
+      properties: null
+    installed_hash: null
+    clone_limit: 0
+allow_deferred_memproofs: false
+bootstrap_url: null
+relay_url: null
