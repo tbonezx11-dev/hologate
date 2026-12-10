@@ -1,7 +1,7 @@
 #!/bin/sh
 # Refuse direct pushes to main. Work goes on a branch and reaches main
-# through a pull request. GitHub cannot enforce this on a private repo
-# without a paid plan, so this hook does it locally.
+# through a pull request. This is a local guard; GitHub branch protection
+# on main, where enabled, enforces the same rule on the server.
 #
 # Install once per clone:   sh scripts/install-hooks.sh
 # Deliberate override:      HOLOGATE_ALLOW_MAIN_PUSH=1 git push origin main
